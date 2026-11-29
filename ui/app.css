@@ -560,8 +560,7 @@ body{width:100%;height:100%;margin:0;overflow:hidden;background:#101713}
 .support-method-dot{width:12px;height:12px;flex:0 0 12px;margin-right:11px;border-radius:50%}
 .support-method-wechat{background:#08bd62}
 .support-method-alipay{background:#1688ff}
-.support-amount{margin-left:auto;color:#c7f38d;color:var(--accent);font-size:20px;font-weight:700}
-.support-qr-frame{display:flex;align-items:center;justify-content:center;height:270px;margin-top:12px;overflow:hidden;border-radius:10px;background:#f7f8f7}
+.support-qr-frame{display:flex;align-items:center;justify-content:center;height:270px;margin-top:12px;overflow:hidden;background:#fff}
 .support-qr-frame img{display:block;width:auto;height:100%;max-width:100%;object-fit:contain}
 .support-card-hint{margin-top:12px;color:#d7e2d8;font-size:17px;text-align:center}
 .support-card-action{margin-top:6px;color:#95a99a;font-size:15px;text-align:center}
@@ -570,7 +569,7 @@ body{width:100%;height:100%;margin:0;overflow:hidden;background:#101713}
 .support-modal-heading h2{margin:4px 0 0;font-size:25px}
 .support-modal-eyebrow{color:#9eaea2;color:var(--muted);font-size:15px}
 .support-close{display:flex;align-items:center;justify-content:center;width:48px;height:44px;border-radius:9px;background:#263a2b;color:#e5efe6;font-size:30px;line-height:1}
-.support-modal-dialog>img{display:block;width:auto;height:420px;max-height:56vh;max-width:100%;margin:0 auto;border-radius:8px;background:#fff;object-fit:contain}
+.support-modal-dialog>img{display:block;width:auto;height:420px;max-height:56vh;max-width:100%;margin:0 auto;background:#fff;object-fit:contain}
 .support-modal-dialog>p{margin:14px 0 0;color:#c4d2c5;font-size:17px}
 .legacy-layout .support-grid{display:block;margin:-8px}
 .legacy-layout .support-grid>.support-card{display:inline-block;vertical-align:top;width:calc(50% - 16px);margin:8px}
@@ -578,7 +577,6 @@ body{width:100%;height:100%;margin:0;overflow:hidden;background:#101713}
 .legacy-layout .support-card-head{display:block;min-height:34px}
 .legacy-layout .support-method-dot{display:inline-block;vertical-align:middle;margin-right:8px}
 .legacy-layout .support-card-head strong{display:inline-block;vertical-align:middle}
-.legacy-layout .support-amount{float:right;margin-top:2px}
 .legacy-layout .support-qr-frame{position:relative;display:block;text-align:center}
 .legacy-layout .support-qr-frame img{display:block;vertical-align:top;width:auto;height:100%;max-width:100%;object-fit:contain}
 .legacy-layout .support-card-hint,.legacy-layout .support-card-action{display:block}

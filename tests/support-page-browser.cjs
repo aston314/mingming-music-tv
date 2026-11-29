@@ -14,9 +14,25 @@ module.exports = async function supportPage({browser, url, screenshotsDir}) {
     await page.waitForSelector('.support-page');
 
     assert.equal(await page.locator('.support-card').count(), 2, 'both donation methods are available');
-    assert.deepEqual(await page.locator('.support-amount').allTextContents(), ['¥20.00', '¥20.00'], 'both cards disclose the fixed 20 yuan amount');
-    assert.deepEqual(await page.locator('.support-card img').evaluateAll(images => images.map(image => image.alt)), ['微信打赏二维码，固定金额20元', '支付宝打赏二维码，固定金额20元']);
+    assert.equal(await page.locator('.support-amount').count(), 0, 'the fixed amount is not repeated outside the QR images');
+    assert.doesNotMatch(await page.locator('.support-page').innerText(), /¥20\.00|固定金额/, 'the page does not repeat the amount shown in the QR images');
+    assert.deepEqual(await page.locator('.support-card img').evaluateAll(images => images.map(image => image.alt)), ['微信打赏二维码', '支付宝打赏二维码']);
+    assert.deepEqual(await page.locator('.support-card-hint').allTextContents(), ['微信扫一扫', '支付宝扫一扫']);
     await page.waitForFunction(() => Array.from(document.querySelectorAll('.support-card img')).every(image => image.complete && image.naturalWidth > 0));
+    const imageEdges = await page.locator('.support-card img').evaluateAll(images => images.map(image => {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const edges = [];
+      edges.push(...context.getImageData(0, 0, canvas.width, 1).data);
+      edges.push(...context.getImageData(0, canvas.height - 1, canvas.width, 1).data);
+      edges.push(...context.getImageData(0, 0, 1, canvas.height).data);
+      edges.push(...context.getImageData(canvas.width - 1, 0, 1, canvas.height).data);
+      return edges;
+    }));
+    assert.equal(imageEdges.every(edge => edge.every((channel, index) => index % 4 === 3 || channel >= 245)), true, 'QR images do not retain colored frame pixels at their edges');
     assert.deepEqual(imageResponses.map(response => response.headers()['content-type']), ['image/png', 'image/png'], 'embedded QR assets are served with an image content type');
 
     await page.locator('[data-page="support"]').focus();
@@ -26,7 +42,8 @@ module.exports = async function supportPage({browser, url, screenshotsDir}) {
     await page.waitForFunction(() => document.activeElement.getAttribute('data-focus') === 'support-alipay');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => !document.getElementById('modal-root').hidden && document.activeElement.id === 'support-close');
-    assert.match(await page.locator('#support-modal-title').textContent(), /支付宝打赏.*¥20\.00/);
+    assert.equal(await page.locator('#support-modal-title').textContent(), '支付宝打赏二维码');
+    assert.doesNotMatch(await page.locator('.support-modal-dialog').innerText(), /¥20\.00|固定金额/, 'the enlarged dialog does not repeat the amount');
     await page.waitForFunction(() => { const image = document.getElementById('support-large-qr'); return image && image.complete && image.naturalWidth > 0; });
     assert.equal(await page.locator('#support-large-qr').evaluate(image => image.naturalWidth), await page.locator('.support-card[data-method="alipay"] img').evaluate(image => image.naturalWidth), 'enlarged modal shows the selected QR');
     await page.keyboard.press('ArrowDown');
