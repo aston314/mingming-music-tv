@@ -83,7 +83,7 @@
     commentsPage: 0, commentsPageSize: 10, commentsTotal: 0, commentsMore: false, commentsLoading: false, commentsError: false, commentsRetryAt: 0,
     playbackStatus: "idle",
     playerOpen: false, playerPreviousFocus: null, queueOpen: false, queuePreviousFocus: null, modalPreviousFocus: null, exitDialog: false, playMode: "list", playToken: 0,
-    searchQuery: "", searchPage: 0, searchPageSize: 30, searchMore: false, searchLoading: false, searchRequest: 0, searchHistory: [], seekInput: null, detailReturn: null, detailKind: "", artistDetail: null, artistAlbums: [], artistAlbumsMore: false, artistAlbumsLoading: false, artistAlbumsError: "", artistAlbumsOffset: 0, artistAlbumsRequest: 0, albumDetail: null, shareMenu: null, returnPlaylist: null, scan: null, scanGeneration: 0
+    searchQuery: "", searchPage: 0, searchPageSize: 30, searchMore: false, searchLoading: false, searchRequest: 0, searchHistory: [], seekInput: null, detailReturn: null, detailKind: "", artistDetail: null, artistAlbums: [], artistAlbumsMore: false, artistAlbumsLoading: false, artistAlbumsError: "", artistAlbumsOffset: 0, artistAlbumsRequest: 0, albumDetail: null, shareMenu: null, returnPlaylist: null, scan: null, scanGeneration: 0, supportModal: false, supportReturnFocus: null
   };
   var content = document.getElementById("content"), audio = document.getElementById("audio");
   var nativePlayer = window.MingmingNativePlayer && window.MingmingNativePlayer.command && window.MingmingNativePlayer.read ? window.MingmingNativePlayer : null;
@@ -373,6 +373,7 @@
   }
   function modalFocus(code, active, root) {
     var close = document.getElementById(state.scan ? "scan-close" : state.shareMenu ? "share-close" : "modal-close"), target;
+    if (state.supportModal) return document.getElementById("support-close");
     if (state.scan) { if (active === close) return code === 40 ? document.getElementById("scan-cancel") : active; if (code === 38) return close; }
     else if (state.shareMenu) { if (active === close) return code === 40 ? root.querySelector("[data-share-action]") : active; }
     else { if (active === close) return code === 40 ? root.querySelector(".modal-tabs .is-active") : active; if (active.hasAttribute("data-mode") && code === 38) return close; if (active.id === "auth-user" && code === 38) return root.querySelector(".modal-tabs .is-active"); }
@@ -784,6 +785,28 @@
       renderUpdateStatus(bridge.getStatus());
     }, 500);
   }
+  function supportMarkup() {
+    return pageTitle("打赏") + '<section class="support-page" aria-labelledby="support-title"><div class="support-intro"><h2 id="support-title">喜欢明明音乐？请我喝杯咖啡</h2><p>如果这款应用让你听歌更方便，欢迎自愿支持后续维护与更新。</p><p class="support-thanks">一份支持，一份鼓励。谢谢你！</p></div><div class="support-grid"><button class="support-card focusable" type="button" data-focus="support-wechat" data-method="wechat" aria-label="查看微信打赏二维码，固定金额20元"><span class="support-card-inner"><span class="support-card-head"><span class="support-method-dot support-method-wechat"></span><strong>微信打赏</strong><span class="support-amount">¥20.00</span></span><span class="support-qr-frame"><img class="support-qr-wechat" src="/assets/support-wechat.png" alt="微信打赏二维码，固定金额20元" draggable="false"></span><span class="support-card-hint">微信扫一扫 · 固定金额 ¥20.00</span><span class="support-card-action">确认键放大二维码</span></span></button><button class="support-card focusable" type="button" data-focus="support-alipay" data-method="alipay" aria-label="查看支付宝打赏二维码，固定金额20元"><span class="support-card-inner"><span class="support-card-head"><span class="support-method-dot support-method-alipay"></span><strong>支付宝打赏</strong><span class="support-amount">¥20.00</span></span><span class="support-qr-frame"><img class="support-qr-alipay" src="/assets/support-alipay.png" alt="支付宝打赏二维码，固定金额20元" draggable="false"></span><span class="support-card-hint">支付宝扫一扫 · 固定金额 ¥20.00</span><span class="support-card-action">确认键放大二维码</span></span></button></div></section>';
+  }
+  function renderSupport() {
+    content.innerHTML = supportMarkup();
+    each(content, ".support-card", function (card) { card.addEventListener("click", function () { openSupportModal(card); }); });
+  }
+  function openSupportModal(card) {
+    var root = document.getElementById("modal-root"), image, method, title;
+    if (!root || !card) return;
+    state.supportReturnFocus = card; state.supportModal = true; root.hidden = false;
+    image = card.querySelector("img"); method = card.getAttribute("data-method") === "alipay" ? "支付宝" : "微信"; title = method + "打赏 · ¥20.00";
+    root.innerHTML = '<section class="modal support-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="support-modal-title"><div class="support-modal-heading"><div><span class="support-modal-eyebrow">扫码打赏</span><h2 id="support-modal-title">' + esc(title) + '</h2></div><button id="support-close" class="support-close focusable" data-focus="support-close" type="button" aria-label="关闭打赏二维码">×</button></div><img id="support-large-qr" class="support-qr-' + (method === "支付宝" ? "alipay" : "wechat") + '" src="' + esc(image ? image.getAttribute("src") : "") + '" alt="' + esc(method + "打赏二维码，固定金额20元") + '"><p>打开' + method + '扫一扫 · 按返回键关闭</p></section>';
+    document.getElementById("support-close").addEventListener("click", closeSupportModal);
+    focusTarget(document.getElementById("support-close"));
+  }
+  function closeSupportModal() {
+    var root = document.getElementById("modal-root"), previous = state.supportReturnFocus;
+    if (!state.supportModal) return;
+    state.supportModal = false; state.supportReturnFocus = null; root.hidden = true; root.innerHTML = "";
+    if (previous && isFocusable(previous)) focusTarget(previous);
+  }
   function renderSettings() {
     var savedFocus = bookmark(content), sidebarMode = readPreference("mingming.sidebarMode", "expanded"), textScale = readPreference("mingming.textScale", "standard"), motion = readPreference("mingming.motion", "normal"), showComments = readPreference("mingming.commentDefault", "show") !== "hide";
     applySidebarMode(sidebarMode); applyTextScale(textScale); applyMotionMode(motion);
@@ -805,7 +828,7 @@
     if (loggedIn) document.getElementById("account-logout").addEventListener("click", logout);
     else { document.getElementById("account-scan-login").onclick = function () { openScan("login"); }; document.getElementById("account-scan-register").onclick = function () { openScan("register"); }; document.getElementById("account-login").addEventListener("click", function () { openLogin("login"); }); document.getElementById("account-register").addEventListener("click", function () { openLogin("register"); }); document.getElementById("account-reset").addEventListener("click", function () { openLogin("reset"); }); }
    restoreBookmark(content, savedFocus); }
-  function renderPage(page) { var previous = document.activeElement; if (state.scan) closeScan(); state.detailReturn = null; state.detailKind = ""; state.artistDetail = null; state.albumDetail = null; state.returnPlaylist = null; state.page = page; content.scrollTop = 0; focusMemory.footerReturn = null; each(document, ".nav-item", function (b) { b.classList.toggle("is-active", b.getAttribute("data-page") === page); }); if (page === "recommend") renderRecommend(); else if (page === "search") renderSearch(); else if (page === "playlists") renderPlaylists(); else if (page === "inspiration") renderInspiration(); else if (page === "queue") renderQueue(); else if (page === "recent") renderRecent(); else if (page === "account") renderAccount(); else if (page === "settings") renderSettings(); else renderFavorites(); if (!isFocusable(previous) && focusRoot() === document) focusTarget(activeNav()); }
+  function renderPage(page) { var previous = document.activeElement; if (state.scan) closeScan(); state.detailReturn = null; state.detailKind = ""; state.artistDetail = null; state.albumDetail = null; state.returnPlaylist = null; state.page = page; content.scrollTop = 0; focusMemory.footerReturn = null; each(document, ".nav-item", function (b) { b.classList.toggle("is-active", b.getAttribute("data-page") === page); }); if (page === "recommend") renderRecommend(); else if (page === "search") renderSearch(); else if (page === "playlists") renderPlaylists(); else if (page === "inspiration") renderInspiration(); else if (page === "queue") renderQueue(); else if (page === "recent") renderRecent(); else if (page === "account") renderAccount(); else if (page === "support") renderSupport(); else if (page === "settings") renderSettings(); else renderFavorites(); if (!isFocusable(previous) && focusRoot() === document) focusTarget(activeNav()); }
   function toggleQueue(song) {
     if (!song) return;
     if (isQueued(song)) removeQueuedSong(song);
@@ -1530,7 +1553,7 @@
   }
   function handleBack() {
     var modal = document.getElementById("modal-root");
-    if (!modal.hidden) { if (state.exitDialog) closeExitConfirm(); else if (state.shareMenu) closeShareMenu(); else closeLogin(); return true; }
+    if (!modal.hidden) { if (state.exitDialog) closeExitConfirm(); else if (state.shareMenu) closeShareMenu(); else if (state.supportModal) closeSupportModal(); else closeLogin(); return true; }
     if (state.queueOpen) { closeQueuePopup(); return true; }
     if (state.playerOpen) { closePlayerOverlay(); return true; }
     if (state.detailKind === "album") { var albumParent = state.detailReturn, albumCard; if (albumParent && albumParent.kind === "artist") { state.detailKind = "artist"; state.detailReturn = albumParent.source || albumParent.detail.source; state.artistDetail = albumParent.detail; state.artistAlbums = albumParent.albums; state.artistAlbumsOffset = albumParent.offset; state.artistAlbumsMore = albumParent.more; renderArtistDetail(albumParent.detail.data, albumParent.detail.sourceSong); albumCard = albumParent.albumId && content.querySelector('[data-album-id="' + esc(albumParent.albumId) + '"]'); if (albumCard) focusTarget(albumCard); } else restoreDetailSource(albumParent); return true; }

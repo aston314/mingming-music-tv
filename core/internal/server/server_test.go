@@ -14,7 +14,7 @@ import (
 
 func TestFixtureContractsAndAssets(t *testing.T) {
 	h := New(product.Load(), "0.1.0-dev", "test", t.TempDir(), true)
-	for _, path := range []string{"/health", "/", "/app.css", "/app.js", "/api/music/search", "/api/aimusic/square?limit=3"} {
+	for _, path := range []string{"/health", "/", "/app.css", "/app.js", "/assets/support-wechat.png", "/assets/support-alipay.png", "/api/music/search", "/api/aimusic/square?limit=3"} {
 		method := http.MethodGet
 		body := strings.NewReader("")
 		if path == "/api/music/search" {
@@ -26,6 +26,9 @@ func TestFixtureContractsAndAssets(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", path, w.Code)
+		}
+		if strings.HasSuffix(path, ".png") && w.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("%s: Content-Type = %q, want image/png", path, w.Header().Get("Content-Type"))
 		}
 	}
 }

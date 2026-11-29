@@ -117,6 +117,8 @@ func (s *Server) assets(w http.ResponseWriter, r *http.Request) {
 		contentType = "text/css; charset=utf-8"
 	} else if strings.HasSuffix(name, ".js") {
 		contentType = "application/javascript; charset=utf-8"
+	} else if strings.HasSuffix(name, ".png") {
+		contentType = "image/png"
 	}
 	w.Header().Set("Content-Type", contentType)
 	_, _ = w.Write(data)
