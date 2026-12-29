@@ -22,15 +22,16 @@ import android.webkit.JavascriptInterface;
 import android.widget.FrameLayout;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private WebView web;
-    private boolean ready, destroyed;
+    private volatile WebView web;
+    private volatile boolean ready, destroyed;
     private boolean explicitExit;
     private boolean backPending;
     private AlertDialog exitDialog;
-    private int startupGeneration;
+    private volatile int startupGeneration;
     private Thread startupWorker;
     private FrameLayout root;
     private StartupView startup;
@@ -62,6 +63,7 @@ public final class MainActivity extends Activity {
     }
     private void restartStartup() {
         ready = false;
+        if (appUpdater != null) { appUpdater.destroy(); appUpdater = null; }
         if (web != null) { root.removeView(web); web.destroy(); web = null; }
         startup.setVisibility(View.VISIBLE); startup.setStatus("正在准备音乐服务", true);
         startCoreService();
@@ -95,6 +97,7 @@ public final class MainActivity extends Activity {
     private boolean check(CoreEndpoint endpoint) { HttpURLConnection c = null; try { c = (HttpURLConnection) new URL(endpoint.url + "health").openConnection(); c.setConnectTimeout(1000); c.setReadTimeout(1000); return c.getResponseCode() == 200; } catch (Exception e) { return false; } finally { if (c != null) c.disconnect(); } }
     @SuppressLint("SetJavaScriptEnabled") private void load(final CoreEndpoint endpoint) {
         startup.setStatus("正在加载音乐界面", true);
+        if (appUpdater != null) { appUpdater.destroy(); appUpdater = null; }
         web = new WebView(this);
         final WebView page = web;
         final int generation = startupGeneration;
@@ -106,9 +109,14 @@ public final class MainActivity extends Activity {
         web.addJavascriptInterface(new AppBridge(), "MingmingTVApp");
         web.addJavascriptInterface(new MingmingTVPreferences(this), "MingmingTVPreferences");
         appUpdater = new MingmingAppUpdater(this, new MingmingAppUpdater.Host() {
-            @Override public boolean trusted() { return ready && !destroyed; }
+            @Override public boolean trusted() { return ready && !destroyed && web == page && startupGeneration == generation; }
             @Override public boolean foreground() { return activityForeground && !isFinishing(); }
-            @Override public void restoreFocus() { if (!destroyed && web != null) { web.requestFocus(); immersive(); } }
+            @Override public void restoreFocus() { if (trusted()) { page.requestFocus(); immersive(); } }
+            @Override public void allowPrompt(MingmingAppUpdater.PromptCheck result) {
+                if (!trusted() || !foreground() || !updatePromptSafeNative()) { result.result(false); return; }
+                page.evaluateJavascript("typeof window.MingmingTVUpdatePromptSafe==='function'&&window.MingmingTVUpdatePromptSafe()===true",
+                        value -> result.result("true".equals(value) && trusted() && foreground() && updatePromptSafeNative()));
+            }
         });
         web.addJavascriptInterface(appUpdater.new Bridge(), "MingmingTVUpdates");
         web.setWebViewClient(new WebViewClient() {
@@ -127,6 +135,14 @@ public final class MainActivity extends Activity {
         handler.postDelayed(new Runnable() { @Override public void run() {
             if (!destroyed && generation == startupGeneration && !ready && page == web) startup.setStatus("音乐界面加载超时，请重试", false);
         } }, 30000);
+    }
+    private boolean updatePromptSafeNative() {
+        if (exitDialog != null || backPending || !hasWindowFocus()) return false;
+        try {
+            JSONObject value = new JSONObject(CoreService.playbackState());
+            String playback = value.optString("state");
+            return MingmingUpdatePolicy.idlePlayback(value.optBoolean("wantPlay"), playback);
+        } catch (Exception unknown) { return false; }
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
@@ -206,6 +222,6 @@ public final class MainActivity extends Activity {
         } }, "mingming-phone-cancel").start();
     }
     @Override protected void onResume() { super.onResume(); activityForeground = true; immersive(); if (startup != null) startup.resumeAnimation(); if (appUpdater != null) appUpdater.resume(); if (web != null) { web.onResume(); web.evaluateJavascript("window.MingmingTVForeground&&window.MingmingTVForeground()", null); } }
-    @Override protected void onPause() { activityForeground = false; cancelPhoneInput(); CoreService.backgroundPlayback(); if (startup != null) startup.pauseAnimation(); if (web != null) { web.evaluateJavascript("window.MingmingTVBackground&&window.MingmingTVBackground()", null); web.onPause(); } super.onPause(); }
+    @Override protected void onPause() { activityForeground = false; if (appUpdater != null) appUpdater.pause(); cancelPhoneInput(); CoreService.backgroundPlayback(); if (startup != null) startup.pauseAnimation(); if (web != null) { web.evaluateJavascript("window.MingmingTVBackground&&window.MingmingTVBackground()", null); web.onPause(); } super.onPause(); }
     @Override protected void onDestroy() { destroyed = true; activityForeground = false; if (appUpdater != null) appUpdater.destroy(); startupGeneration++; if (startupWorker != null) startupWorker.interrupt(); handler.removeCallbacksAndMessages(null); if (exitDialog != null) exitDialog.dismiss(); if (startup != null) startup.pauseAnimation(); if (web != null) { web.destroy(); web = null; } if (explicitExit) CoreService.exitPlayback(); super.onDestroy(); }
 }

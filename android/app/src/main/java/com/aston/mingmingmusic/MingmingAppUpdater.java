@@ -9,8 +9,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.Settings;
-import android.view.Gravity;
 import android.webkit.JavascriptInterface;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -18,150 +18,519 @@ import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 
-/** Native online update flow: fetch, verify, then hand the APK to Android. */
+/** Native, single-flight update workflow. Only user-confirmed downloads reach the installer. */
 final class MingmingAppUpdater {
-    interface Host { boolean trusted(); boolean foreground(); void restoreFocus(); }
-    private static final long MAX_APK_BYTES = 100L * 1024L * 1024L;
-    private static final long CHECK_INTERVAL = 24L * 60L * 60L * 1000L;
-    private final Activity activity; private final Host host; private final SharedPreferences preferences;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(); private final AtomicInteger generation = new AtomicInteger();
-    private final File directory; private final File partial; private final File apk;
-    private volatile HttpURLConnection connection; private volatile String snapshot = "{}";
-    private boolean started, checking, downloading, destroyed; private String state = "idle", message = "";
-    private Manifest latest; private AlertDialog dialog; private ProgressBar progress; private TextView progressText;
+    interface PromptCheck { void result(boolean allowed); }
+    interface Host {
+        boolean trusted();
+        boolean foreground();
+        void restoreFocus();
+        void allowPrompt(PromptCheck result);
+    }
+    private static final Object IO_LOCK = new Object();
+    private static final Set<File> ACTIVE_PARTS = Collections.synchronizedSet(new HashSet<>());
+    private final Activity activity;
+    private final Host host;
+    private final SharedPreferences preferences;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final AtomicInteger generation = new AtomicInteger();
+    private final File directory, apk;
+    private volatile HttpURLConnection connection;
+    private volatile boolean destroyed;
+    private volatile String snapshot = "{}";
+    private boolean started, checking, downloading, safe, manualPrompt, promptPending, failure;
+    private boolean waitingPermission;
+    private long lastAttempt, lastSuccess, lastDueTick, downloaded;
+    private int notifiedCode, routeIndex, routeTotal;
+    private String state = "idle", message = "";
+    private Manifest latest, verifiedTarget;
+    private AlertDialog dialog;
+    private ProgressBar progress;
+    private TextView progressText;
 
     MingmingAppUpdater(Activity value, Host valueHost) {
-        activity = value; host = valueHost; preferences = activity.getSharedPreferences("MingmingMusicUpdates", Activity.MODE_PRIVATE);
-        directory = new File(activity.getCacheDir(), "app-updates"); partial = new File(directory, "update.part"); apk = new File(directory, "update.apk");
+        activity = value; host = valueHost;
+        preferences = activity.getSharedPreferences("MingmingMusicUpdates", Activity.MODE_PRIVATE);
+        directory = new File(activity.getCacheDir(), "app-updates");
+        apk = new File(directory, "update.apk");
+        lastAttempt = MingmingUpdatePolicy.restoredAttempt(preferences::getLong);
+        lastSuccess = preferences.getLong("last_success", 0);
+        notifiedCode = preferences.getInt("notified_code", 0);
+        if (BuildConfig.DEBUG) { state = "unsupported"; message = "调试版不覆盖更新，请使用正式版"; }
+        else {
+            try { latest = parseManifest(preferences.getString("validated_manifest", "")); }
+            catch (Exception ignored) { latest = null; lastSuccess = 0; }
+            failure = preferences.getBoolean("check_failed", false);
+            setKnownState();
+            if (failure) { state = "error"; message = "上次检查失败，请稍后重试"; }
+        }
         publish();
     }
+
     private static final class Manifest {
-        final int code, minSdk; final long bytes; final String name, packageName, sha256, url, notes;
-        Manifest(JSONObject json) throws Exception {
-            if (json.optInt("schema", 0) != 1) throw new IOException("不支持的版本信息格式");
-            code = json.getInt("version_code"); minSdk = json.getInt("min_sdk"); bytes = json.getLong("size");
-            name = json.getString("version_name"); packageName = json.getString("package_name"); sha256 = json.getString("sha256").toLowerCase(Locale.ROOT);
-            url = json.getString("download_url"); notes = json.optString("release_notes", "");
-            if (!BuildConfig.APPLICATION_ID.equals(packageName) || code <= 0 || minSdk < 23 || minSdk > Build.VERSION.SDK_INT
-                    || bytes <= 0 || bytes > MAX_APK_BYTES || !sha256.matches("[a-f0-9]{64}")
-                    || !name.matches("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?")) throw new IOException("版本信息不完整或不匹配");
-            String expected = "https://github.com/aston314/mingming-music-tv/releases/download/v" + name + "/mingming-music-tv-" + name + ".apk";
-            if (!expected.equals(url)) throw new IOException("安装包地址不是明明音乐正式发行文件");
+        final int code, minSdk;
+        final long bytes;
+        final String name, packageName, sha256, certificate, url, notes, json;
+        Manifest(JSONObject value, String installedPackage, String[] installedSigners) throws Exception {
+            if (value.getInt("schema") != 1) throw new IOException("不支持的版本信息格式");
+            code = value.getInt("version_code"); minSdk = value.getInt("min_sdk"); bytes = value.getLong("size");
+            name = value.getString("version_name"); packageName = value.getString("package_name");
+            sha256 = value.getString("sha256").toLowerCase(Locale.ROOT);
+            certificate = value.getString("signing_certificate_sha256").toLowerCase(Locale.ROOT);
+            url = value.getString("download_url"); notes = value.optString("release_notes", "");
+            MingmingUpdatePolicy.validateManifest(installedPackage, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                    Build.VERSION.SDK_INT, packageName, name, code, minSdk, bytes, sha256, certificate, installedSigners, url);
+            if (notes.length() > 16000) throw new IOException("版本说明过长");
+            json = value.toString();
         }
     }
+
+    private Manifest parseManifest(String json) throws Exception {
+        if (json == null || json.isEmpty() || json.length() > 65536) throw new IOException("版本信息无效");
+        PackageInfo installed = activity.getPackageManager().getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNATURES);
+        return new Manifest(new JSONObject(json), installed.packageName, signerHashes(installed.signatures));
+    }
+
     final class Bridge {
         @JavascriptInterface public String getStatus() { return host.trusted() ? snapshot : "{}"; }
-        @JavascriptInterface public void check() { if (host.trusted()) activity.runOnUiThread(new Runnable() { @Override public void run() { checkNow(true); } }); }
-    }
-    void start() {
-        if (started || destroyed) return; started = true; directory.mkdirs(); partial.delete();
-        if (BuildConfig.DEBUG) { state = "unsupported"; message = "调试版不覆盖更新，请使用正式版"; publish(); return; }
-        long now = System.currentTimeMillis(), last = preferences.getLong("last_auto_attempt", 0);
-        if (last <= 0 || now < last || now - last >= CHECK_INTERVAL) { preferences.edit().putLong("last_auto_attempt", now).apply(); checkNow(false); }
-    }
-    private void checkNow(final boolean manual) {
-        if (destroyed || checking || downloading || BuildConfig.DEBUG) return;
-        checking = true; state = "checking"; message = "正在检查更新…"; publish(); final int epoch = generation.incrementAndGet();
-        worker.execute(new Runnable() { @Override public void run() {
-            Manifest found = null; String error = "暂时无法连接更新服务，请稍后重试";
-            try { found = fetchManifest(epoch); } catch (Exception failure) { error = friendly(failure); }
-            final Manifest result = found; final String failure = error;
-            activity.runOnUiThread(new Runnable() { @Override public void run() {
-                if (!valid(epoch)) return; checking = false;
-                if (result == null) { state = "error"; message = "检查失败：" + failure; publish(); return; }
-                latest = result; preferences.edit().putString("manifest", result.name).apply();
-                if (result.code > BuildConfig.VERSION_CODE) {
-                    state = "available"; message = "发现新版本 " + result.name; publish(); if (manual) showUpdatePrompt(result);
-                } else {
-                    state = "latest"; message = "已是最新版本"; publish();
-                }
-            } });
-        } });
-    }
-    private Manifest fetchManifest(int epoch) throws Exception {
-        String endpoint = BuildConfig.UPDATE_ENDPOINT; if (endpoint == null || endpoint.length() == 0) throw new IOException("未配置更新地址");
-        Exception failure = null; String[] sources = new String[]{"https://ghfast.top/" + endpoint, endpoint};
-        for (String source : sources) {
-            try { return readManifest(source + (source.indexOf('?') >= 0 ? "&" : "?") + "check=" + System.currentTimeMillis(), epoch); }
-            catch (Exception error) { failure = error; }
+        @JavascriptInterface public void check() {
+            if (host.trusted()) activity.runOnUiThread(() -> { if (host.trusted() && host.foreground()) checkNow(); });
         }
-        throw failure == null ? new IOException("更新服务不可用") : failure;
+        @JavascriptInterface public void install() {
+            if (host.trusted()) activity.runOnUiThread(() -> {
+                if (!host.trusted() || !host.foreground() || !available() || checking || downloading || dialog != null) return;
+                manualPrompt = false;
+                showUpdatePrompt(latest);
+            });
+        }
+        @JavascriptInterface public void tick(boolean allowed) {
+            if (host.trusted()) activity.runOnUiThread(() -> {
+                if (destroyed || !host.trusted()) return;
+                safe = allowed;
+                dueCheck(false);
+                maybePrompt();
+            });
+        }
     }
-    private Manifest readManifest(String address, int epoch) throws Exception {
-        HttpURLConnection request = open(address, epoch);
+
+    void start() {
+        if (started || destroyed) return;
+        started = true;
+        runWorker(this::cleanupCache);
+        dueCheck(true);
+    }
+    void resume() {
+        if (destroyed) return;
+        safe = false; // Fresh page safety must arrive after focus restoration.
+        if (waitingPermission) {
+            waitingPermission = false;
+            if (Build.VERSION.SDK_INT >= 26 && activity.getPackageManager().canRequestPackageInstalls()
+                    && verifiedTarget != null && verifiedTarget == latest && "ready".equals(state)) {
+                // A user requested this permission. Reconfirm on a safe page, and
+                // verify the cached APK again before handing it to the installer.
+                manualPrompt = true;
+            }
+        }
+        dueCheck(true);
+        publish();
+    }
+    void pause() { safe = false; }
+    private void dueCheck(boolean forceTick) {
+        if (!started || destroyed || BuildConfig.DEBUG || !host.foreground() || checking || downloading
+                || dialog != null || waitingPermission) return;
+        long elapsed = SystemClock.elapsedRealtime();
+        if (!forceTick && lastDueTick > 0 && elapsed >= lastDueTick && elapsed - lastDueTick < 60000) return;
+        lastDueTick = elapsed;
+        if (MingmingUpdatePolicy.due(System.currentTimeMillis(), lastAttempt)) checkNow();
+    }
+
+    private boolean available() { return latest != null && latest.code > BuildConfig.VERSION_CODE; }
+    private void setKnownState() {
+        state = available() ? "available" : latest != null ? "latest" : "idle";
+        message = available() ? "发现新版本 " + latest.name : latest != null ? "已是最新版本" : "尚未检查更新";
+    }
+    private void checkNow() {
+        if (destroyed || downloading || BuildConfig.DEBUG || !host.foreground() || dialog != null) return;
+        if (checking) return;
+        checking = true; state = "checking"; message = "正在检查更新…";
+        lastAttempt = System.currentTimeMillis();
+        preferences.edit().putLong("last_attempt", lastAttempt).apply();
+        routeIndex = 0; routeTotal = 0; publish();
+        final int epoch = generation.incrementAndGet();
+        final Manifest previous = latest;
+        runWorker(() -> {
+            Manifest found = null; String error = "暂时无法连接更新服务，请稍后重试";
+            try { found = fetchManifest(previous, epoch); } catch (Exception exception) { error = friendly(exception); }
+            final Manifest result = found; final String failureText = error;
+            activity.runOnUiThread(() -> {
+                if (!valid(epoch)) return;
+                checking = false; routeIndex = routeTotal = 0;
+                failure = result == null;
+                if (failure) {
+                    state = "error"; message = "检查失败：" + failureText + (available() ? "（保留上次有效版本）" : "");
+                    manualPrompt = false;
+                    preferences.edit().putBoolean("check_failed", true).apply();
+                } else {
+                    latest = result;
+                    if (verifiedTarget != null && (result.code != verifiedTarget.code || !result.sha256.equals(verifiedTarget.sha256))) verifiedTarget = null;
+                    lastSuccess = System.currentTimeMillis();
+                    preferences.edit().putString("validated_manifest", result.json)
+                            .putLong("last_success", lastSuccess).putBoolean("check_failed", false).apply();
+                    setKnownState();
+                    if (!available()) manualPrompt = false;
+                }
+                publish();
+                maybePrompt();
+            });
+        });
+    }
+
+    private Manifest fetchManifest(Manifest previous, int epoch) throws Exception {
+        String endpoint = BuildConfig.UPDATE_ENDPOINT;
+        if (endpoint == null || endpoint.isEmpty()) throw new IOException("未配置更新地址");
+        String address = endpoint + (endpoint.indexOf('?') >= 0 ? "&" : "?") + "check=" + System.currentTimeMillis();
+        return MingmingUpdatePolicy.tryRoutes(MingmingUpdatePolicy.sources(address), () -> ensureValid(epoch),
+                (source, index, count) -> {
+                    routeProgress(epoch, index, count, false);
+                    Manifest candidate = readManifest(source, epoch);
+                    if (previous != null) MingmingUpdatePolicy.rejectStale(previous.code, previous.name, previous.sha256,
+                            candidate.code, candidate.name, candidate.sha256);
+                    return candidate;
+                });
+    }
+
+    private Manifest readManifest(String source, int epoch) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 22000;
+        HttpURLConnection request = open(source, epoch, deadline, false);
         try (InputStream stream = request.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096]; int count; while ((count = stream.read(buffer)) != -1) { ensureValid(epoch); if (output.size() + count > 65536) throw new IOException("版本信息过大"); output.write(buffer, 0, count); }
-            return new Manifest(new JSONObject(output.toString("UTF-8")));
-        } finally { request.disconnect(); if (connection == request) connection = null; }
+            byte[] buffer = new byte[4096]; int count;
+            while ((count = stream.read(buffer)) != -1) {
+                ensureValid(epoch, deadline);
+                if (output.size() + count > 65536) throw new IOException("版本信息过大");
+                output.write(buffer, 0, count);
+            }
+            ensureValid(epoch, deadline);
+            return parseManifest(output.toString("UTF-8"));
+        } finally { closeConnection(request); }
     }
-    private HttpURLConnection open(String address, int epoch) throws Exception {
-        URL target = new URL(address); if (!"https".equals(target.getProtocol()) || !("github.com".equals(target.getHost()) || "ghfast.top".equals(target.getHost()))) throw new IOException("更新连接必须使用 GitHub HTTPS");
-        HttpURLConnection request = (HttpURLConnection) target.openConnection(); connection = request; request.setConnectTimeout(8000); request.setReadTimeout(15000); request.setInstanceFollowRedirects(true); request.setUseCaches(false); request.setRequestProperty("Cache-Control", "no-cache"); request.setRequestProperty("User-Agent", "MingmingMusic/" + BuildConfig.VERSION_NAME); ensureValid(epoch); int code = request.getResponseCode(); String host = request.getURL().getHost(); if (code != 200 || !("github.com".equals(host) || "ghfast.top".equals(host) || "objects.githubusercontent.com".equals(host) || "release-assets.githubusercontent.com".equals(host))) throw new IOException("更新服务返回 HTTP " + code); return request;
+
+    private HttpURLConnection open(String address, int epoch, long deadline, boolean large) throws Exception {
+        URL target = new URL(address);
+        String routeHost = target.getHost().toLowerCase(Locale.ROOT);
+        for (int hops = 0; hops < 6; hops++) {
+            ensureValid(epoch, deadline);
+            if (!MingmingUpdatePolicy.trustedHop(target, routeHost)) throw new IOException("不可信的更新连接地址");
+            HttpURLConnection request = (HttpURLConnection) target.openConnection();
+            connection = request;
+            boolean handoff = false;
+            try {
+                request.setConnectTimeout(large ? 8000 : 5000);
+                request.setReadTimeout(large ? 15000 : 8000);
+                request.setInstanceFollowRedirects(false); request.setUseCaches(false);
+                request.setRequestProperty("Cache-Control", "no-cache");
+                request.setRequestProperty("Accept-Encoding", "identity");
+                request.setRequestProperty("User-Agent", "MingmingMusic/" + BuildConfig.VERSION_NAME);
+                ensureValid(epoch, deadline);
+                int code = request.getResponseCode();
+                ensureValid(epoch, deadline);
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = request.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) throw new IOException("重定向缺少地址");
+                    target = new URL(target, location);
+                    continue;
+                }
+                if (code != 200) throw new IOException("更新服务返回 HTTP " + code);
+                handoff = true;
+                return request;
+            } finally { if (!handoff) closeConnection(request); }
+        }
+        throw new IOException("更新重定向次数过多");
+    }
+    private void closeConnection(HttpURLConnection request) {
+        request.disconnect();
+        if (connection == request) connection = null;
+    }
+    private void routeProgress(int epoch, int index, int count, boolean large) {
+        activity.runOnUiThread(() -> {
+            if (!valid(epoch)) return;
+            routeIndex = index + 1; routeTotal = count;
+            String prefix = index == 0 ? "正在连接" : "当前线路失败，正在尝试";
+            String route = index == count - 1 ? "GitHub 直连" : "更新代理 " + (index + 1);
+            message = prefix + route + "（" + (index + 1) + "/" + count + "）";
+            if (large) {
+                downloaded = 0;
+                if (progress != null) progress.setIndeterminate(true);
+                if (progressText != null) progressText.setText(message);
+            }
+            publish();
+        });
+    }
+
+    private boolean canPrompt() {
+        return !destroyed && host.trusted() && dialog == null && !waitingPermission
+                && MingmingUpdatePolicy.mayPrompt(safe, host.foreground(), checking || downloading, failure,
+                System.currentTimeMillis(), lastSuccess, BuildConfig.VERSION_CODE, latest == null ? 0 : latest.code,
+                notifiedCode, manualPrompt);
+    }
+    private void maybePrompt() {
+        if (!canPrompt() || promptPending) return;
+        Manifest target = latest;
+        promptPending = true;
+        host.allowPrompt(allowed -> {
+            promptPending = false;
+            if (!allowed || target != latest || !canPrompt()) return;
+            manualPrompt = false;
+            showUpdatePrompt(target);
+        });
     }
     private void showUpdatePrompt(final Manifest target) {
         if (dialog != null || destroyed || !host.foreground()) return;
-        AlertDialog next = new AlertDialog.Builder(activity).setTitle("发现新版本 " + target.name).setMessage((target.notes.length() == 0 ? "明明音乐有新版本可以安装。" : target.notes) + "\n\n覆盖升级会保留账号和播放记录。")
+        AlertDialog next = new AlertDialog.Builder(activity).setTitle("发现新版本 " + target.name)
+                .setMessage((target.notes.isEmpty() ? "明明音乐有新版本可以安装。" : target.notes) + "\n\n覆盖升级会保留账号和播放记录。")
                 .setNegativeButton("稍后", null).setPositiveButton("立即更新", null).create();
-        next.setOnShowListener(d -> { next.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus(); next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> beginDownload(target)); }); show(next);
+        next.setOnShowListener(d -> {
+            next.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+            next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> beginDownload(target));
+        });
+        show(next);
+        notifiedCode = Math.max(notifiedCode, target.code);
+        preferences.edit().putInt("notified_code", notifiedCode).apply();
     }
     private void show(AlertDialog next) {
-        dialog = next; next.setOnDismissListener(d -> { if (dialog == next) dialog = null; if (!destroyed) host.restoreFocus(); }); next.show();
+        dialog = next;
+        next.setOnDismissListener(d -> {
+            if (dialog == next) dialog = null;
+            if (!destroyed) host.restoreFocus();
+        });
+        next.show();
     }
     private void beginDownload(final Manifest target) {
-        if (downloading) return; if (dialog != null) { AlertDialog old = dialog; dialog = null; old.dismiss(); }
-        downloading = true; state = "downloading"; message = "正在下载 " + target.name; publish(); final int epoch = generation.incrementAndGet();
-        LinearLayout panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL); int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density); panel.setPadding(pad, pad, pad, pad);
-        progressText = new TextView(activity); progressText.setText("正在连接下载服务…"); progressText.setTextSize(17); progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal); progress.setIndeterminate(true); progress.setMax(100); panel.addView(progressText); panel.addView(progress, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog next = new AlertDialog.Builder(activity).setTitle("下载更新").setView(panel).setNegativeButton("取消", (d, which) -> cancelDownload()).create(); next.setOnCancelListener(d -> cancelDownload()); show(next);
-        worker.execute(new Runnable() { @Override public void run() { download(target, epoch); } });
+        if (destroyed || downloading || checking || target != latest || !available()) return;
+        dismissDialog();
+        downloading = true; downloaded = 0; routeIndex = routeTotal = 0; state = "downloading";
+        message = "正在下载 " + target.name; publish();
+        final int epoch = generation.incrementAndGet();
+        LinearLayout panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density); panel.setPadding(pad,pad,pad,pad);
+        progressText = new TextView(activity); progressText.setText("正在连接下载服务…"); progressText.setTextSize(17);
+        progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true); progress.setMax(100); panel.addView(progressText);
+        panel.addView(progress, new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog next = new AlertDialog.Builder(activity).setTitle("下载更新").setView(panel)
+                .setNegativeButton("取消", (d, which) -> cancelDownload()).create();
+        next.setOnCancelListener(d -> cancelDownload());
+        next.setOnShowListener(d -> next.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus());
+        show(next);
+        runWorker(() -> download(target, epoch));
+    }
+
+    private void cleanupCache() {
+        directory.mkdirs();
+        File[] files = directory.listFiles();
+        long now = System.currentTimeMillis();
+        if (files != null) for (File file : files) {
+            if (file.getName().endsWith(".part") && !ACTIVE_PARTS.contains(file)) file.delete();
+        }
+        if (apk.isFile()) {
+            PackageInfo info = activity.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+            if (info == null || info.versionCode <= BuildConfig.VERSION_CODE || now < apk.lastModified()
+                    || now - apk.lastModified() > MingmingUpdatePolicy.CACHE_RETENTION) apk.delete();
+        }
     }
     private void download(Manifest target, int epoch) {
-        String error = "下载暂时不可用";
+        File partial = new File(directory, "update-" + UUID.randomUUID() + ".part");
+        ACTIVE_PARTS.add(partial);
+        boolean posted = false;
         try {
-            directory.mkdirs(); Exception failure = null;
-            String[] sources = new String[]{"https://ghfast.top/" + target.url, target.url};
-            for (String source : sources) {
-                try { partial.delete(); downloadFrom(source, target, epoch); failure = null; break; }
-                catch (Exception attempt) { if (!valid(epoch)) throw attempt; failure = attempt; }
+            if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("无法创建更新缓存");
+            if (apk.isFile() && apk.length() == target.bytes) {
+                try {
+                    if (target.sha256.equals(hash(apk, epoch))) {
+                        verifyArchive(target, apk);
+                        ensureValid(epoch);
+                        postCompleted(target, epoch, null);
+                        posted = true; return;
+                    }
+                } catch (Exception badCache) { ensureValid(epoch); }
             }
-            if (failure != null) throw failure;
-            ensureValid(epoch); if (partial.length() != target.bytes || !target.sha256.equals(hash(partial))) throw new IOException("安装包校验失败"); verifyArchive(target, partial); if (apk.exists()) apk.delete(); if (!partial.renameTo(apk)) throw new IOException("无法保存安装包");
-            activity.runOnUiThread(new Runnable() { @Override public void run() { if (!valid(epoch)) return; downloading = false; state = "ready"; message = "安装包已验证，准备安装"; publish(); dismissDialog(); launchInstaller(target); } });
-        } catch (Exception failure) { error = friendly(failure); partial.delete(); final String text = error; activity.runOnUiThread(new Runnable() { @Override public void run() { if (!valid(epoch)) return; downloading = false; state = "error"; message = "下载失败：" + text; publish(); dismissDialog(); showFailure(message); } }); }
+            ensureValid(epoch);
+            if (apk.exists() && !apk.delete()) throw new IOException("无法清理旧安装包");
+            MingmingUpdatePolicy.tryRoutes(MingmingUpdatePolicy.sources(target.url), () -> ensureValid(epoch),
+                    (source, index, count) -> {
+                        routeProgress(epoch, index, count, true);
+                        if (partial.exists() && !partial.delete()) throw new IOException("无法清理未完成的安装包");
+                        try {
+                            downloadFrom(source, target, partial, epoch);
+                            ensureValid(epoch);
+                            verifyArchive(target, partial);
+                            ensureValid(epoch);
+                            return Boolean.TRUE;
+                        } catch (Exception attempt) {
+                            partial.delete();
+                            throw attempt;
+                        }
+                    });
+            ensureValid(epoch);
+            postCompleted(target, epoch, partial); posted = true;
+        } catch (Exception exception) {
+            String text = friendly(exception);
+            activity.runOnUiThread(() -> {
+                if (!valid(epoch)) return;
+                downloading = false; routeIndex = routeTotal = 0; state = "error"; message = "下载失败：" + text;
+                dismissDialog(); publish(); showFailure(message);
+            });
+        } finally { if (!posted || !partial.exists()) { partial.delete(); ACTIVE_PARTS.remove(partial); } }
     }
-    private void downloadFrom(String address, Manifest target, int epoch) throws Exception {
-        HttpURLConnection request = open(address, epoch);
-        try (InputStream input = request.getInputStream(); FileOutputStream output = new FileOutputStream(partial)) {
-            String lengthText = request.getHeaderField("Content-Length"); if (lengthText != null && Long.parseLong(lengthText) != target.bytes) throw new IOException("安装包大小不匹配");
-            byte[] buffer = new byte[32768]; long total = 0; int count; long last = 0; while ((count = input.read(buffer)) != -1) { ensureValid(epoch); total += count; if (total > target.bytes) throw new IOException("安装包超过版本信息大小"); output.write(buffer, 0, count); long now = System.currentTimeMillis(); if (now - last > 250) { updateProgress(total, target.bytes, epoch); last = now; } }
-        } finally { request.disconnect(); if (connection == request) connection = null; }
+    private void downloadFrom(String address, Manifest target, File partial, int epoch) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 10L * 60 * 1000;
+        HttpURLConnection request = open(address, epoch, deadline, true);
+        try (InputStream input = request.getInputStream()) {
+            String lengthText = request.getHeaderField("Content-Length");
+            if (lengthText != null && Long.parseLong(lengthText) != target.bytes) throw new IOException("安装包大小不匹配");
+            MingmingUpdateFiles.copyChecked(input, partial, target.bytes, target.sha256, new MingmingUpdateFiles.Monitor() {
+                private long last;
+                public void check() throws IOException { ensureValid(epoch, deadline); }
+                public void progress(long bytes) {
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - last > 250) { updateProgress(bytes, target.bytes, epoch); last = now; }
+                }
+            });
+        } finally { closeConnection(request); }
     }
-    private void updateProgress(final long bytes, final long total, final int epoch) { activity.runOnUiThread(new Runnable() { @Override public void run() { if (!valid(epoch) || progress == null) return; int percent = (int) (bytes * 100 / Math.max(1, total)); progress.setIndeterminate(false); progress.setProgress(percent); if (progressText != null) progressText.setText(String.format(Locale.ROOT, "已下载 %.1f / %.1f MB · %d%%", bytes / 1048576.0, total / 1048576.0, percent)); publish(); } }); }
-    private void verifyArchive(Manifest target, File value) throws Exception { PackageManager manager = activity.getPackageManager(); PackageInfo archive = manager.getPackageArchiveInfo(value.getPath(), PackageManager.GET_SIGNATURES); PackageInfo installed = manager.getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNATURES); if (archive == null || !installed.packageName.equals(archive.packageName) || archive.versionCode != target.code || !target.name.equals(archive.versionName) || !sameSigners(installed.signatures, archive.signatures)) throw new IOException("安装包应用、版本或签名不匹配"); }
-    private boolean sameSigners(Signature[] a, Signature[] b) throws Exception { if (a == null || b == null || a.length == 0 || a.length != b.length) return false; String[] left = new String[a.length], right = new String[b.length]; for (int i = 0; i < a.length; i++) { left[i] = hex(MessageDigest.getInstance("SHA-256").digest(a[i].toByteArray())); right[i] = hex(MessageDigest.getInstance("SHA-256").digest(b[i].toByteArray())); } java.util.Arrays.sort(left); java.util.Arrays.sort(right); return java.util.Arrays.equals(left, right); }
-    private String hash(File value) throws Exception { MessageDigest digest = MessageDigest.getInstance("SHA-256"); try (InputStream input = new FileInputStream(value)) { byte[] buffer = new byte[32768]; int count; while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count); } return hex(digest.digest()); }
-    private void launchInstaller(Manifest target) { if (!apk.isFile() || destroyed) return; if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) { show(new AlertDialog.Builder(activity).setTitle("允许安装更新").setMessage("请在系统设置中允许明明音乐安装更新，然后返回继续安装。").setNegativeButton("稍后", null).setPositiveButton("去设置", (d, which) -> activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())))).create()); return; } try { Intent install = new Intent(Intent.ACTION_VIEW); install.setDataAndType(Uri.parse("content://" + activity.getPackageName() + ".updates/apk"), "application/vnd.android.package-archive"); install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); activity.startActivity(install); } catch (Exception failure) { showFailure("设备无法打开系统安装界面"); } }
-    private void showFailure(String text) { if (dialog != null || destroyed || !host.foreground()) return; show(new AlertDialog.Builder(activity).setTitle("更新未完成").setMessage(text).setPositiveButton("知道了", null).create()); }
-    private void cancelDownload() { generation.incrementAndGet(); HttpURLConnection active = connection; if (active != null) active.disconnect(); downloading = false; state = latest == null ? "idle" : "available"; message = "已取消下载"; publish(); }
-    private void dismissDialog() { if (dialog != null) { AlertDialog old = dialog; dialog = null; old.dismiss(); } progress = null; progressText = null; }
+    private void postCompleted(Manifest target, int epoch, File partial) {
+        activity.runOnUiThread(() -> {
+            if (!valid(epoch)) { if (partial != null) { partial.delete(); ACTIVE_PARTS.remove(partial); } return; }
+            // Promotion happens on the same thread as cancellation; an obsolete
+            // attempt cannot replace the fixed, provider-visible verified APK.
+            if (partial != null && (!partial.renameTo(apk))) {
+                partial.delete(); ACTIVE_PARTS.remove(partial); downloading = false; state = "error"; message = "无法保存已验证安装包";
+                dismissDialog(); publish(); showFailure(message); return;
+            }
+            if (partial != null) ACTIVE_PARTS.remove(partial);
+            downloading = false; downloaded = target.bytes; routeIndex = routeTotal = 0; state = "ready";
+            verifiedTarget = target; message = "安装包已验证，可以安装"; dismissDialog(); publish();
+            if (host.foreground() && host.trusted()) launchInstaller(target);
+        });
+    }
+    private void updateProgress(long bytes, long total, int epoch) {
+        activity.runOnUiThread(() -> {
+            if (!valid(epoch) || !downloading) return;
+            downloaded = bytes; publish();
+            if (progress != null) { progress.setIndeterminate(false); progress.setProgress((int)(bytes * 100 / total)); }
+            if (progressText != null) progressText.setText(String.format(Locale.ROOT,
+                    "已下载 %.1f / %.1f MB · %d%%", bytes / 1048576.0, total / 1048576.0, bytes * 100 / total));
+        });
+    }
+    private void verifyArchive(Manifest target, File value) throws Exception {
+        PackageManager manager = activity.getPackageManager();
+        PackageInfo archive = manager.getPackageArchiveInfo(value.getPath(), PackageManager.GET_SIGNATURES);
+        PackageInfo installed = manager.getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNATURES);
+        if (archive == null || !installed.packageName.equals(archive.packageName) || archive.versionCode <= installed.versionCode
+                || archive.versionCode != target.code || !target.name.equals(archive.versionName)
+                || !MingmingUpdatePolicy.sameSigners(signerHashes(installed.signatures), signerHashes(archive.signatures)))
+            throw new IOException("安装包应用、版本或签名不匹配");
+        if (Build.VERSION.SDK_INT >= 24 && (archive.applicationInfo == null || archive.applicationInfo.minSdkVersion != target.minSdk || archive.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT))
+            throw new IOException("设备 Android 版本不满足安装要求");
+    }
+    private static String[] signerHashes(Signature[] signatures) throws Exception {
+        if (signatures == null) return new String[0];
+        String[] result = new String[signatures.length];
+        for (int i = 0; i < signatures.length; i++) result[i] = MingmingUpdateFiles.hex(MessageDigest.getInstance("SHA-256").digest(signatures[i].toByteArray()));
+        return result;
+    }
+    private String hash(File value, int epoch) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new FileInputStream(value)) {
+            byte[] buffer = new byte[32768]; int count;
+            while ((count = input.read(buffer)) != -1) { ensureValid(epoch); digest.update(buffer, 0, count); }
+        }
+        return MingmingUpdateFiles.hex(digest.digest());
+    }
+    private void launchInstaller(Manifest target) {
+        if (destroyed || target != verifiedTarget || !apk.isFile() || apk.length() != target.bytes || !host.foreground()) return;
+        if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+            AlertDialog permission = new AlertDialog.Builder(activity).setTitle("允许安装更新")
+                    .setMessage("请在系统设置中允许明明音乐安装更新，然后返回继续安装。")
+                    .setNegativeButton("稍后", null).setPositiveButton("去设置", (d, which) -> {
+                        try { waitingPermission = true; activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName()))); }
+                        catch (Exception exception) { waitingPermission = false; message = "设备无法打开安装权限设置"; publish(); }
+                    }).create();
+            permission.setOnShowListener(d -> permission.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus());
+            show(permission); return;
+        }
+        try {
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(Uri.parse("content://" + activity.getPackageName() + ".updates/apk"), "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivity(install);
+        } catch (Exception exception) { message = "设备无法打开系统安装界面"; publish(); showFailure(message); }
+    }
+    private void showFailure(String text) {
+        if (dialog != null || destroyed || !host.foreground()) return;
+        show(new AlertDialog.Builder(activity).setTitle("更新未完成").setMessage(text).setPositiveButton("知道了", null).create());
+    }
+    private void cancelDownload() {
+        if (!downloading) return;
+        generation.incrementAndGet(); HttpURLConnection active = connection; if (active != null) active.disconnect();
+        downloading = false; downloaded = 0; routeIndex = routeTotal = 0; setKnownState(); message = "已取消下载";
+        dismissDialog(); publish();
+    }
+    private void dismissDialog() {
+        if (dialog != null) { AlertDialog old = dialog; dialog = null; old.dismiss(); }
+        progress = null; progressText = null;
+    }
+    private void runWorker(Runnable action) {
+        worker.execute(() -> { synchronized (IO_LOCK) { if (!destroyed) action.run(); } });
+    }
     private boolean valid(int epoch) { return !destroyed && generation.get() == epoch; }
-    private void ensureValid(int epoch) throws IOException { if (!valid(epoch)) throw new IOException("更新操作已取消"); }
-    private String friendly(Exception value) { return value.getMessage() == null ? "网络或文件校验失败" : value.getMessage(); }
-    private static String hex(byte[] bytes) { StringBuilder out = new StringBuilder(bytes.length * 2); for (byte value : bytes) out.append(String.format(Locale.ROOT, "%02x", value & 255)); return out.toString(); }
-    private void publish() { try { JSONObject value = new JSONObject(); value.put("supported", !BuildConfig.DEBUG); value.put("current_version", BuildConfig.VERSION_NAME); value.put("current_code", BuildConfig.VERSION_CODE); value.put("state", state); value.put("message", message); value.put("latest_version", latest == null ? "" : latest.name); value.put("latest_code", latest == null ? 0 : latest.code); value.put("size", latest == null ? 0 : latest.bytes); snapshot = value.toString(); } catch (Exception ignored) {} }
-    void resume() { if (!destroyed) publish(); }
-    boolean back() { if (dialog == null || !dialog.isShowing()) return false; dialog.cancel(); return true; }
-    void destroy() { destroyed = true; generation.incrementAndGet(); HttpURLConnection active = connection; if (active != null) active.disconnect(); dismissDialog(); worker.shutdownNow(); }
+    private void ensureValid(int epoch) throws IOException {
+        if (!valid(epoch) || Thread.currentThread().isInterrupted()) throw new IOException("更新操作已取消");
+    }
+    private void ensureValid(int epoch, long deadline) throws IOException {
+        ensureValid(epoch);
+        if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("更新连接超时，请稍后重试");
+    }
+    private String friendly(Exception value) {
+        if (value instanceof java.net.SocketTimeoutException) return "连接超时，请稍后重试";
+        if (value instanceof java.net.UnknownHostException) return "暂时无法连接更新地址";
+        return value.getMessage() == null ? "网络或文件校验失败" : value.getMessage();
+    }
+    private void publish() {
+        try {
+            JSONObject value = new JSONObject();
+            value.put("supported", !BuildConfig.DEBUG); value.put("current_version", BuildConfig.VERSION_NAME);
+            value.put("current_code", BuildConfig.VERSION_CODE); value.put("state", state); value.put("message", message);
+            value.put("available", available()); value.put("checking", checking); value.put("downloading", downloading);
+            value.put("failure", failure); value.put("last_attempt", lastAttempt); value.put("last_success", lastSuccess);
+            value.put("latest_version", latest == null ? "" : latest.name); value.put("latest_code", latest == null ? 0 : latest.code);
+            value.put("latest_notes", latest == null ? "" : latest.notes); value.put("size", latest == null ? 0 : latest.bytes);
+            value.put("route_index", routeIndex); value.put("route_total", routeTotal); value.put("downloaded", downloaded);
+            snapshot = value.toString();
+        } catch (Exception ignored) {}
+    }
+    boolean back() {
+        if (dialog == null || !dialog.isShowing()) return false;
+        dialog.cancel(); return true;
+    }
+    void destroy() {
+        if (destroyed) return;
+        destroyed = true; safe = false; generation.incrementAndGet();
+        HttpURLConnection active = connection; if (active != null) active.disconnect();
+        dismissDialog(); worker.shutdownNow();
+    }
 }
