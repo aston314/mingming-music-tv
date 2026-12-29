@@ -141,6 +141,7 @@ const {chromium} = require('playwright');
     await require('../tests/footer-lyric-browser.cjs')({browser, url, screenshotsDir: scratch});
     await require('../tests/android6-player-browser.cjs')({browser, url, screenshotsDir: scratch});
     await require('../tests/support-page-browser.cjs')({browser, url, screenshotsDir: scratch});
+    await require('../tests/settings-update-browser.cjs')({browser, screenshotsDir: scratch});
     await require('../tests/focus-performance-browser.cjs')({browser, url});
     await require('../tests/phone-login-browser.cjs')({browser, url});
     await require('../tests/playback-browser.cjs')({browser, url, restart, screenshotsDir: scratch});

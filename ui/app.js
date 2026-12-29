@@ -88,7 +88,7 @@
   var content = document.getElementById("content"), audio = document.getElementById("audio");
   var nativePlayer = window.MingmingNativePlayer && window.MingmingNativePlayer.command && window.MingmingNativePlayer.read ? window.MingmingNativePlayer : null;
   var nativeApp = !!(window.MingmingTVApp || nativePlayer);
-  var nativeSelection = 0, nativePendingSelection = 0, settingsUpdateTimer = null;
+  var nativeSelection = 0, nativePendingSelection = 0, settingsCategory = "interface", updateStatus = {}, updateUiReady = false;
   var commentMotion = {frame: null, last: 0, position: 0, scroll: 0, background: false, holdUntil: 0};
   var lyricMotion = {frame: null, lastFrameAt: 0, wordTime: -1};
   var commentView = {token: -1, count: 0};
@@ -263,7 +263,7 @@
     root.scrollTop = key.top || 0;
     focusTarget(target || (root === content ? activeNav() : document.getElementById("player-close")));
   }
-  function contentEntry() { var key = focusMemory.content[state.page], target = resolveBookmark(content, key); return target || firstFocusable(content) || activeNav(); }
+  function contentEntry() { if (state.page === "settings") return selectedSettingsCategory() || activeNav(); var key = focusMemory.content[state.page], target = resolveBookmark(content, key); return target || firstFocusable(content) || activeNav(); }
   function sidebarContentEntry() {
     var category;
     if (state.page === "recommend") {
@@ -403,6 +403,7 @@
       else if (code === 40) { target = navs[index + 1] || document.getElementById("now-playing"); if (index === navs.length - 1) focusMemory.footerReturn = null; }
       else target = active;
     } else if (content.contains(active)) {
+      if (state.page === "settings" && settingsFocusKey(code, active)) return;
       target = albumCardFocus(code, active) || trackCardFocus(code, active) || nearestFocus(code, active, Array.prototype.filter.call(content.querySelectorAll(".focusable:not(.track-action)"), isFocusable));
       if (!target && code === 37) target = activeNav();
       if (!target && code === 39) target = active;
@@ -765,25 +766,42 @@
   }
   function applyTextScale(mode) { var app = document.getElementById("app"), large = mode === "large"; if (app) app.classList.toggle("text-scale-large", large); writePreference("mingming.textScale", large ? "large" : "standard"); scheduleFooterHeading(); }
   function applyMotionMode(mode) { var app = document.getElementById("app"), reduced = mode === "reduced"; if (app) app.classList.toggle("reduced-motion", reduced); writePreference("mingming.motion", reduced ? "reduced" : "normal"); }
+  function updateBadge() {
+    return '<i class="update-badge" aria-label="有新版本" hidden><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 7M20 4v6h-6"/></svg></i>';
+  }
+  function setTextIfChanged(node, value) { if (node && node.textContent !== value) node.textContent = value; }
   function renderUpdateStatus(data) {
-    var current = document.getElementById("settings-current-version"), status = document.getElementById("settings-update-state"), button = document.getElementById("settings-check-update"), parsed = data;
-    if (!current || !status || !button) return;
+    var parsed = data, current = document.getElementById("settings-current-version"), status = document.getElementById("settings-update-state"), button = document.getElementById("settings-check-update"), install = document.getElementById("settings-install-update"), note = document.getElementById("settings-release-notes"), available, busy;
     if (typeof parsed === "string") { try { parsed = JSON.parse(parsed); } catch (ignore) { parsed = null; } }
     parsed = parsed || {};
-    current.textContent = parsed.current_version || "v" + "0.1.31";
-    status.textContent = parsed.message || (parsed.state === "browser" ? "浏览器预览不支持安装更新" : "启动后每天自动检查一次，播放时不打扰。");
-    button.disabled = parsed.state === "checking" || parsed.state === "downloading";
-    button.textContent = parsed.state === "checking" ? "检查中…" : parsed.state === "downloading" ? "下载中…" : parsed.state === "available" ? "查看更新 " + (parsed.latest_version || "") : "检查更新";
+    updateStatus = parsed;
+    available = !!(parsed.supported !== false && (parsed.available || (Number(parsed.latest_code) > Number(parsed.current_code))));
+    busy = !!(parsed.checking || parsed.downloading || parsed.state === "checking" || parsed.state === "downloading");
+    each(document, ".update-badge", function (badge) { badge.hidden = !available; });
+    if (!current || !status || !button) return;
+    setTextIfChanged(current, parsed.current_version ? "v" + String(parsed.current_version).replace(/^v/, "") : "—");
+    setTextIfChanged(status, parsed.message || (parsed.state === "browser" ? "浏览器预览不支持安装更新" : "启动、返回前台及每小时自动检查，播放时不打扰。"));
+    button.setAttribute("aria-disabled", busy || parsed.supported === false ? "true" : "false");
+    setTextIfChanged(button, parsed.checking || parsed.state === "checking" ? "检查中…" : parsed.downloading || parsed.state === "downloading" ? "下载中…" : "检查更新");
+    if (install) {
+      if (!available && document.activeElement === install) focusTarget(button);
+      install.hidden = !available;
+      install.setAttribute("aria-disabled", busy ? "true" : "false");
+      setTextIfChanged(install, "查看更新 " + (parsed.latest_version || ""));
+    }
+    if (note) { note.hidden = !available || !parsed.latest_notes; setTextIfChanged(note, parsed.latest_notes || ""); }
   }
+  function updatePromptSafe() {
+    var active = document.activeElement;
+    return updateUiReady && !document.hidden && !commentMotion.background && !state.playerOpen && !state.queueOpen && !state.scan && focusRoot() === document &&
+      !playback.wantPlay && !playback.resolving && playbackPaused() && ["playing","preparing","buffering"].indexOf(state.playbackStatus) === -1 &&
+      !(active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable));
+  }
+  window.MingmingTVUpdatePromptSafe = updatePromptSafe;
   function pollUpdateStatus() {
     var bridge = window.MingmingTVUpdates;
-    if (!bridge || !bridge.getStatus) { renderUpdateStatus({state: "browser", current_version: "v0.1.31"}); return; }
-    renderUpdateStatus(bridge.getStatus());
-    window.clearInterval(settingsUpdateTimer);
-    settingsUpdateTimer = window.setInterval(function () {
-      if (state.page !== "settings") { window.clearInterval(settingsUpdateTimer); settingsUpdateTimer = null; return; }
-      renderUpdateStatus(bridge.getStatus());
-    }, 500);
+    if (!bridge || !bridge.getStatus) { renderUpdateStatus({state: "browser", supported: false}); return; }
+    try { if (bridge.tick) bridge.tick(updatePromptSafe()); renderUpdateStatus(bridge.getStatus()); } catch (ignore) {}
   }
   function supportMarkup() {
     return pageTitle("打赏") + '<section class="support-page" aria-labelledby="support-title"><div class="support-intro"><h2 id="support-title">喜欢明明音乐？请我喝杯咖啡</h2><p>如果这款应用让你听歌更方便，欢迎自愿支持后续维护与更新。</p><p class="support-thanks">一份支持，一份鼓励。谢谢你！</p></div><div class="support-grid"><button class="support-card focusable" type="button" data-focus="support-wechat" data-method="wechat" aria-label="查看微信打赏二维码"><span class="support-card-inner"><span class="support-card-head"><span class="support-method-dot support-method-wechat"></span><strong>微信打赏</strong></span><span class="support-qr-frame"><img class="support-qr-wechat" src="/assets/support-wechat.png" alt="微信打赏二维码" draggable="false"></span><span class="support-card-hint">微信扫一扫</span><span class="support-card-action">确认键放大二维码</span></span></button><button class="support-card focusable" type="button" data-focus="support-alipay" data-method="alipay" aria-label="查看支付宝打赏二维码"><span class="support-card-inner"><span class="support-card-head"><span class="support-method-dot support-method-alipay"></span><strong>支付宝打赏</strong></span><span class="support-qr-frame"><img class="support-qr-alipay" src="/assets/support-alipay.png" alt="支付宝打赏二维码" draggable="false"></span><span class="support-card-hint">支付宝扫一扫</span><span class="support-card-action">确认键放大二维码</span></span></button></div></section>';
@@ -807,19 +825,62 @@
     state.supportModal = false; state.supportReturnFocus = null; root.hidden = true; root.innerHTML = "";
     if (previous && isFocusable(previous)) focusTarget(previous);
   }
+  var settingsCategories = [{id:"interface", label:"界面与导航"}, {id:"playback", label:"播放"}, {id:"system", label:"系统与诊断"}];
+  function selectedSettingsCategory() { return document.getElementById("settings-category-" + settingsCategory); }
+  function settingsOption(id, title, selected) { return '<button id="' + id + '" class="account-action account-secondary focusable" type="button" aria-pressed="' + (selected ? "true" : "false") + '">' + esc(title) + '</button>'; }
+  function settingsRow(title, description, actions) { return '<section class="settings-row"><div class="settings-row-copy"><h3>' + esc(title) + '</h3>' + (description ? '<p>' + esc(description) + '</p>' : '') + '</div><div class="settings-actions">' + actions + '</div></section>'; }
+  function switchSettingsCategory(id, enter) {
+    var pane = document.getElementById("settings-pane"); if (settingsCategory !== id && pane) pane.scrollTop = 0; settingsCategory = id; renderSettings();
+    focusTarget(enter ? firstFocusable(document.getElementById("settings-pane")) || selectedSettingsCategory() : selectedSettingsCategory());
+  }
+  function settingsFocusKey(code, active) {
+    var rail = document.getElementById("settings-rail"), pane = document.getElementById("settings-pane"), cats, index, target, nodes, row;
+    if (!rail || !pane) return false;
+    if (rail.contains(active)) {
+      cats = visibleFocusables(rail); index = cats.indexOf(active);
+      if (code === 37) target = activeNav();
+      else if (code === 39) { switchSettingsCategory(active.getAttribute("data-settings-category"), true); return true; }
+      else if (code === 38 || code === 40) {
+        target = cats[index + (code === 38 ? -1 : 1)] || active;
+        if (target !== active) { switchSettingsCategory(target.getAttribute("data-settings-category"), false); return true; }
+      } else return false;
+      focusTarget(target || active); return true;
+    }
+    if (!pane.contains(active)) return false;
+    nodes = visibleFocusables(pane);
+    target = nearestFocus(code, active, nodes);
+    if (code === 37 && !target) target = selectedSettingsCategory();
+    if (code === 38 && !target) { pane.scrollTop = 0; return true; }
+    if (code === 40 && !target) { if (pane.scrollTop < pane.scrollHeight - pane.clientHeight - 2) { pane.scrollTop = pane.scrollHeight; return true; } focusMemory.footerReturn = bookmark(content); target = document.getElementById("now-playing"); }
+    focusTarget(target || active); return true;
+  }
   function renderSettings() {
-    var savedFocus = bookmark(content), sidebarMode = readPreference("mingming.sidebarMode", "expanded"), textScale = readPreference("mingming.textScale", "standard"), motion = readPreference("mingming.motion", "normal"), showComments = readPreference("mingming.commentDefault", "show") !== "hide";
-    applySidebarMode(sidebarMode); applyTextScale(textScale); applyMotionMode(motion);
-    content.innerHTML = pageTitle("设置", "明明音乐") + '<div class="settings-page"><section class="settings-card"><h2>界面设置</h2><p>选择电视端的导航、文字和动画显示方式。</p><h3>侧边栏显示</h3><div class="settings-actions"><button id="settings-sidebar-expanded" class="account-action account-secondary focusable" type="button" aria-pressed="' + (sidebarMode !== "icons" ? "true" : "false") + '">展开显示</button><button id="settings-sidebar-icons" class="account-action account-secondary focusable" type="button" aria-pressed="' + (sidebarMode === "icons" ? "true" : "false") + '">仅显示图标</button></div><p id="settings-sidebar-state" class="settings-state">当前：' + (sidebarMode === "icons" ? "仅显示图标" : "展开显示") + '</p><h3>字体大小</h3><div class="settings-actions"><button id="settings-text-standard" class="account-action account-secondary focusable" type="button" aria-pressed="' + (textScale !== "large" ? "true" : "false") + '">标准</button><button id="settings-text-large" class="account-action account-secondary focusable" type="button" aria-pressed="' + (textScale === "large" ? "true" : "false") + '">大字</button></div><p id="settings-text-state" class="settings-state">当前：' + (textScale === "large" ? "大字" : "标准") + '</p><h3>动画效果</h3><div class="settings-actions"><button id="settings-motion-normal" class="account-action account-secondary focusable" type="button" aria-pressed="' + (motion !== "reduced" ? "true" : "false") + '">正常</button><button id="settings-motion-reduced" class="account-action account-secondary focusable" type="button" aria-pressed="' + (motion === "reduced" ? "true" : "false") + '">减少动画</button></div><p id="settings-motion-state" class="settings-state">当前：' + (motion === "reduced" ? "减少动画" : "正常") + '</p></section><section class="settings-card"><h2>播放器设置</h2><p>全屏播放时是否默认显示评论区域。播放顺序、连续播放和记忆播放属于标准行为。</p><button id="settings-comments-default" class="account-action account-secondary focusable" type="button" aria-pressed="' + (showComments ? "true" : "false") + '">' + (showComments ? "默认显示评论" : "默认隐藏评论") + '</button><p id="settings-comments-state" class="settings-state">当前：' + (showComments ? "进入全屏时显示评论" : "进入全屏时隐藏评论") + '</p></section><section class="settings-card"><h2>版本更新</h2><p>当前版本 <strong id="settings-current-version">读取中…</strong></p><p id="settings-update-state" class="settings-state" role="status" aria-live="polite">启动后每天自动检查一次，播放时不打扰。</p><button id="settings-check-update" class="account-action account-primary focusable" type="button">检查更新</button></section></div>';
-    document.getElementById("settings-sidebar-expanded").addEventListener("click", function () { applySidebarMode("expanded"); renderSettings(); focusTarget(document.getElementById("settings-sidebar-expanded")); });
-    document.getElementById("settings-sidebar-icons").addEventListener("click", function () { applySidebarMode("icons"); renderSettings(); focusTarget(document.getElementById("settings-sidebar-icons")); });
-    document.getElementById("settings-text-standard").addEventListener("click", function () { applyTextScale("standard"); renderSettings(); focusTarget(document.getElementById("settings-text-standard")); });
-    document.getElementById("settings-text-large").addEventListener("click", function () { applyTextScale("large"); renderSettings(); focusTarget(document.getElementById("settings-text-large")); });
-    document.getElementById("settings-motion-normal").addEventListener("click", function () { applyMotionMode("normal"); renderSettings(); focusTarget(document.getElementById("settings-motion-normal")); });
-    document.getElementById("settings-motion-reduced").addEventListener("click", function () { applyMotionMode("reduced"); renderSettings(); focusTarget(document.getElementById("settings-motion-reduced")); });
-    document.getElementById("settings-comments-default").addEventListener("click", function () { var enabled = readPreference("mingming.commentDefault", "show") === "hide"; writePreference("mingming.commentDefault", enabled ? "show" : "hide"); state.commentsHidden = !enabled; renderSettings(); focusTarget(document.getElementById("settings-comments-default")); });
-    document.getElementById("settings-check-update").addEventListener("click", function () { var bridge = window.MingmingTVUpdates; if (!bridge || !bridge.check) { renderUpdateStatus({state: "browser", current_version: "v0.1.31"}); return; } bridge.check(); pollUpdateStatus(); });
-    pollUpdateStatus(); restoreBookmark(content, savedFocus);
+    var savedFocus = bookmark(content), sidebarMode = readPreference("mingming.sidebarMode", "expanded"), textScale = readPreference("mingming.textScale", "standard"), motion = readPreference("mingming.motion", "normal"), showComments = readPreference("mingming.commentDefault", "show") !== "hide", oldPane = document.getElementById("settings-pane"), oldTop = oldPane ? oldPane.scrollTop : 0, body = "", label;
+    label = settingsCategories.filter(function (category) { return category.id === settingsCategory; })[0].label;
+    if (settingsCategory === "interface") {
+      body = settingsRow("侧边栏显示", "", settingsOption("settings-sidebar-expanded", "展开显示", sidebarMode !== "icons") + settingsOption("settings-sidebar-icons", "仅显示图标", sidebarMode === "icons")) +
+        settingsRow("字体大小", "", settingsOption("settings-text-standard", "标准", textScale !== "large") + settingsOption("settings-text-large", "大字", textScale === "large")) +
+        settingsRow("动画效果", "", settingsOption("settings-motion-normal", "正常", motion !== "reduced") + settingsOption("settings-motion-reduced", "减少动画", motion === "reduced"));
+    } else if (settingsCategory === "playback") {
+      body = settingsRow("全屏评论", "进入全屏播放器时默认显示评论区域", settingsOption("settings-comments-default", showComments ? "显示" : "隐藏", showComments));
+    } else {
+      body = '<section class="settings-row"><div class="settings-row-copy"><h3>当前版本 <strong id="settings-current-version">—</strong></h3><p id="settings-update-state" role="status" aria-live="polite">启动、返回前台及每小时自动检查，播放时不打扰。</p></div><div class="settings-actions"><button id="settings-check-update" class="account-action account-secondary focusable" type="button">检查更新</button><button id="settings-install-update" class="account-action account-primary focusable" type="button" hidden>查看更新</button></div></section><p id="settings-release-notes" class="settings-release-notes" hidden></p>';
+    }
+    content.innerHTML = '<div class="settings-page"><div class="settings-rail" id="settings-rail" aria-label="设置分类">' + settingsCategories.map(function (category) { return '<button id="settings-category-' + category.id + '" data-settings-category="' + category.id + '" class="settings-category focusable' + (category.id === settingsCategory ? ' is-active' : '') + '" aria-pressed="' + (category.id === settingsCategory ? 'true' : 'false') + '" type="button">' + esc(category.label) + (category.id === "system" ? updateBadge() : '') + '</button>'; }).join("") + '</div><section id="settings-pane" class="settings-pane" aria-label="' + esc(label) + '"><h2>' + esc(label) + '</h2>' + body + '</section></div>';
+    document.getElementById("settings-pane").scrollTop = oldTop;
+    each(content, "[data-settings-category]", function (button) { button.addEventListener("click", function () { switchSettingsCategory(button.getAttribute("data-settings-category"), true); }); });
+    function bind(id, fn) { var button = document.getElementById(id); if (button) button.addEventListener("click", function () { fn(); renderSettings(); focusTarget(document.getElementById(id)); }); }
+    bind("settings-sidebar-expanded", function () { applySidebarMode("expanded"); });
+    bind("settings-sidebar-icons", function () { applySidebarMode("icons"); });
+    bind("settings-text-standard", function () { applyTextScale("standard"); });
+    bind("settings-text-large", function () { applyTextScale("large"); });
+    bind("settings-motion-normal", function () { applyMotionMode("normal"); });
+    bind("settings-motion-reduced", function () { applyMotionMode("reduced"); });
+    bind("settings-comments-default", function () { var enabled = readPreference("mingming.commentDefault", "show") === "hide"; writePreference("mingming.commentDefault", enabled ? "show" : "hide"); state.commentsHidden = !enabled; });
+    var check = document.getElementById("settings-check-update"), install = document.getElementById("settings-install-update");
+    if (check) check.addEventListener("click", function () { var bridge = window.MingmingTVUpdates; if (check.getAttribute("aria-disabled") !== "true" && bridge && bridge.check) { bridge.check(); pollUpdateStatus(); } });
+    if (install) install.addEventListener("click", function () { var bridge = window.MingmingTVUpdates; if (install.getAttribute("aria-disabled") !== "true" && bridge && bridge.install) bridge.install(); });
+    renderUpdateStatus(updateStatus); restoreBookmark(content, savedFocus);
   }
   function renderAccount() { var savedFocus = bookmark(content); var loggedIn = state.authenticated, html = pageTitle("我的", "账号与同步") + '<section class="account-page"><div class="account-avatar" aria-hidden="true">♪</div><div class="account-details"><span class="account-eyebrow">明明音乐账号</span><h2>' + (loggedIn ? "已登录" : "还没有登录") + '</h2><p>' + (loggedIn ? "此设备已连接账号，收藏和播放列表会随账号同步。" : "登录账号后，可在设备间同步收藏和播放列表。") + '</p><div class="account-actions">';
     if (loggedIn) html += '<button id="account-logout" class="account-action account-logout focusable" type="button">退出登录</button><span id="account-message" class="account-message" aria-live="polite"></span>';
@@ -828,7 +889,7 @@
     if (loggedIn) document.getElementById("account-logout").addEventListener("click", logout);
     else { document.getElementById("account-scan-login").onclick = function () { openScan("login"); }; document.getElementById("account-scan-register").onclick = function () { openScan("register"); }; document.getElementById("account-login").addEventListener("click", function () { openLogin("login"); }); document.getElementById("account-register").addEventListener("click", function () { openLogin("register"); }); document.getElementById("account-reset").addEventListener("click", function () { openLogin("reset"); }); }
    restoreBookmark(content, savedFocus); }
-  function renderPage(page) { var previous = document.activeElement; if (state.scan) closeScan(); state.detailReturn = null; state.detailKind = ""; state.artistDetail = null; state.albumDetail = null; state.returnPlaylist = null; state.page = page; content.scrollTop = 0; focusMemory.footerReturn = null; each(document, ".nav-item", function (b) { b.classList.toggle("is-active", b.getAttribute("data-page") === page); }); if (page === "recommend") renderRecommend(); else if (page === "search") renderSearch(); else if (page === "playlists") renderPlaylists(); else if (page === "inspiration") renderInspiration(); else if (page === "queue") renderQueue(); else if (page === "recent") renderRecent(); else if (page === "account") renderAccount(); else if (page === "support") renderSupport(); else if (page === "settings") renderSettings(); else renderFavorites(); if (!isFocusable(previous) && focusRoot() === document) focusTarget(activeNav()); }
+  function renderPage(page) { var previous = document.activeElement; if (state.scan) closeScan(); state.detailReturn = null; state.detailKind = ""; state.artistDetail = null; state.albumDetail = null; state.returnPlaylist = null; state.page = page; content.classList.toggle("settings-content", page === "settings"); content.scrollTop = 0; focusMemory.footerReturn = null; each(document, ".nav-item", function (b) { b.classList.toggle("is-active", b.getAttribute("data-page") === page); }); if (page === "recommend") renderRecommend(); else if (page === "search") renderSearch(); else if (page === "playlists") renderPlaylists(); else if (page === "inspiration") renderInspiration(); else if (page === "queue") renderQueue(); else if (page === "recent") renderRecent(); else if (page === "account") renderAccount(); else if (page === "support") renderSupport(); else if (page === "settings") { renderSettings(); focusTarget(selectedSettingsCategory()); return; } else renderFavorites(); if (!isFocusable(previous) && focusRoot() === document) focusTarget(activeNav()); }
   function toggleQueue(song) {
     if (!song) return;
     if (isQueued(song)) removeQueuedSong(song);
@@ -1564,7 +1625,7 @@
   }
   window.MingmingTVBack = handleBack;
   window.MingmingTVBackground = function () { savePlayback(true); commentMotion.background = true; stopCommentMotion(); stopLyricTicker(); stopLyricMotion(); if (state.scan) closeScan(); };
-  window.MingmingTVForeground = function () { commentMotion.background = false; refreshNativePlayback(); if (state.playbackStatus === "playing") syncLyricTicker(true); syncCommentMotion(); };
+  window.MingmingTVForeground = function () { commentMotion.background = false; refreshNativePlayback(); if (state.playbackStatus === "playing") syncLyricTicker(true); syncCommentMotion(); pollUpdateStatus(); };
   document.addEventListener("visibilitychange", function () { if (document.hidden) window.MingmingTVBackground(); else window.MingmingTVForeground(); });
   window.addEventListener("pageshow", window.MingmingTVForeground);
   window.addEventListener("resize", function () { refreshViewport(); syncCommentMotion(); updateLyrics(playbackPosition(), true); });
@@ -1687,4 +1748,10 @@
   document.addEventListener("keydown", function (e) { if (e.keyCode === 27 || e.keyCode === 4) { if (handleBack()) e.preventDefault(); return; } if (e.keyCode === 37 || e.keyCode === 38 || e.keyCode === 39 || e.keyCode === 40 || e.keyCode === 13 || e.keyCode === 23 || e.keyCode === 66) { e.preventDefault(); moveFocus(e.keyCode); } });
 
   bindArtistAlbumsScroll(); renderControlIcons(); renderPlayMode(); loadSearchHistory(); state.commentsHidden = readPreference("mingming.commentDefault", "show") === "hide"; applySidebarMode(readPreference("mingming.sidebarMode", "expanded")); applyTextScale(readPreference("mingming.textScale", "standard")); applyMotionMode(readPreference("mingming.motion", "normal")); api("/health", "GET", null, function (err, data) { var dot = document.getElementById("connection-dot"), label = document.getElementById("connection-label"); if (!err && data) { dot.className = "status-dot ready"; label.textContent = data.capabilities && data.capabilities.fixture ? "预览数据" : "在线音乐"; state.fixture = !!(data.capabilities && data.capabilities.fixture); } else label.textContent = "服务连接失败"; }); loadLibrary(); loadPlayback(); renderPage("recommend"); focusInitial();
+  document.getElementById("nav-settings").insertAdjacentHTML("beforeend", updateBadge());
+  pollUpdateStatus(); window.setTimeout(function () { updateUiReady = true; pollUpdateStatus(); }, 800);
+  if (window.MingmingTVUpdates) {
+    window.setInterval(pollUpdateStatus, 3000);
+    document.addEventListener("focusin", function () { if (!updatePromptSafe()) { var bridge = window.MingmingTVUpdates; if (bridge.tick) bridge.tick(false); } });
+  }
 }());
