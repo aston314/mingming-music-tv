@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async function ({browser, screenshotsDir}) {
-  for (const viewport of [{width:960,height:540},{width:1280,height:720},{width:1920,height:1080}]) {
+  for (const viewport of [{width:960,height:540},{width:1280,height:720},{width:1920,height:1080}]) for (const legacy of [false,true]) {
     const ctx = await browser.newContext({viewport});
     const page = await ctx.newPage();
     await page.addInitScript(() => {
@@ -20,6 +20,7 @@ module.exports = async function ({browser, screenshotsDir}) {
       return route.fulfill({json:u.pathname==='/health'?{capabilities:{fixture:true}}:u.pathname==='/api/library'?{favorites:[],playlists:[],recent:[]}:{}});
     });
     await page.goto('http://mingming.test/');
+    if (legacy) await page.evaluate(()=>document.documentElement.classList.add('legacy-layout'));
     await page.locator('#nav-settings').click();
     const focus = () => page.evaluate(()=>document.activeElement.id);
     assert.equal(await focus(),'settings-category-interface');
@@ -72,10 +73,10 @@ module.exports = async function ({browser, screenshotsDir}) {
     await page.locator('#settings-motion-reduced').click();
     assert.equal(await page.locator('#settings-motion-reduced').getAttribute('aria-pressed'),'true');
     assert.equal(await page.evaluate(()=>{const r=document.querySelector('#settings-motion-reduced').getBoundingClientRect(), p=document.querySelector('#settings-pane').getBoundingClientRect();return r.top>=p.top && r.bottom<=p.bottom;}), true);
-    if (screenshotsDir) await page.screenshot({path:path.join(screenshotsDir,'settings-'+viewport.width+'.png')});
+    if (screenshotsDir) await page.screenshot({path:path.join(screenshotsDir,'settings-'+viewport.width+(legacy?'-legacy':'')+'.png')});
     await page.evaluate(()=>{ document.querySelector('#modal-root').hidden=false; });
     assert.equal(await page.evaluate(()=>window.MingmingTVUpdatePromptSafe()),false);
     await ctx.close();
   }
-  console.log('Settings focus, update badge, manual checks, modal safety, preferences: 3 TV viewports passed');
+  console.log('Settings focus, update badge, manual checks, modal safety, preferences: 3 TV viewports × modern/legacy passed');
 };
