@@ -134,7 +134,7 @@
 
   var focusMemory = {content: {}, footerReturn: null, overlayControl: "overlay-queue"};
   var progressView = {percent: null, elapsed: null, duration: null};
-  var libraryWrite = {inFlight: false, pending: false, revision: 0, callbacks: []};
+  var libraryWrite = {ready: false, loading: false, retryTimer: null, retryDelay: 1000, intents: [], inFlight: false, pending: false, revision: 0, callbacks: []};
   var queueLoading = {data: 0, covers: 0, token: 0};
   var footerHeading = {track: null, artist: "", lyric: false, timer: null};
   // Native playback positions are samples. positionAt lets the lyric clock
@@ -178,15 +178,20 @@
   }
   function nativeSnapshot() { return {schema: 1, track: snapshotTrack(state.current), position: playback.position, duration: playback.duration, mode: state.playMode, list: playbackItems().slice(0, 500).map(snapshotTrack), listSource: state.playbackListSource, selectionTag: nativePendingSelection}; }
   function refreshNativePlayback() {
-    var data, saved, changed, oldDuration = playback.duration;
+    var data, saved, changed, restoring, oldDuration = playback.duration;
     if (!nativePlayer) return false;
     try { data = JSON.parse(nativePlayer.read()); } catch (ignore) { return false; }
     saved = data && data.snapshot;
     if (!saved || !saved.track || (nativePendingSelection && data.selectionTag !== nativePendingSelection)) return false;
     nativePendingSelection = 0;
-    changed = !state.current || !sameSong(state.current, saved.track);
+    restoring = !state.current; changed = restoring || !sameSong(state.current, saved.track);
     state.playMode = saved.mode || "list"; state.playbackList = saved.list || []; state.playbackListSource = saved.listSource || "";
-    if (changed) { selectTrack(saved.track, saved.position, saved.duration, true); rememberRecent(saved.track); }
+    if (changed) {
+      selectTrack(saved.track, saved.position, saved.duration, true);
+      // Restoring an existing native snapshot is not a new listen. In
+      // particular, do not turn cold-start recovery into any library PUT.
+      if (!restoring) rememberRecent(saved.track);
+    }
     playback.position = saved.position || 0; playback.duration = saved.duration || 0; playback.positionAt = Number(data.positionAt) || 0; playback.generation = Number(data.generation) || 0; playback.pendingSeek = null;
     playback.sourceReady = !!data.ready; playback.needsSource = !data.ready; playback.wantPlay = !!data.wantPlay;
     playback.resolving = data.state === "preparing";
@@ -514,10 +519,11 @@
   function removeLibrarySong(song, action, index) {
     var scrollTop = content.scrollTop;
     if (action === "remove-queue") { removeQueuedSong(song); renderQueue(); }
-    else { state.favorites = state.favorites.filter(function (item) { return !sameSong(item, song); }); renderFavorites(); }
+    else { recordLibraryIntent("favorites", song, false); state.favorites = state.favorites.filter(function (item) { return !sameSong(item, song); }); renderFavorites(); }
     restoreLibraryFocus(index, scrollTop); saveLibrary();
   }
   function removeQueuedSong(song) {
+    recordLibraryIntent("queue", song, false);
     state.queue = state.queue.filter(function (item) { return !sameSong(item, song); });
     if (state.playbackListSource === "queue") state.playbackList = state.queue.slice(0);
     renderQueueButton(); document.getElementById("queue-count").textContent = state.queue.length;
@@ -893,13 +899,13 @@
   function toggleQueue(song) {
     if (!song) return;
     if (isQueued(song)) removeQueuedSong(song);
-    else { state.queue.push(song); if (state.playbackListSource === "queue") state.playbackList = state.queue.slice(0); }
+    else { recordLibraryIntent("queue", song, true); state.queue.push(song); if (state.playbackListSource === "queue") state.playbackList = state.queue.slice(0); }
     document.getElementById("queue-count").textContent = state.queue.length; renderQueueButton(); updateTrackStates();
     if (state.page === "queue") { if (state.libraryView === "recent") renderRecent(); else renderQueue(); }
     saveLibrary();
   }
-  function toggleFavorite(song) { if (!song) return; var found = state.favorites.some(function (x) { return String(x.id) === String(song.id); }); state.favorites = found ? state.favorites.filter(function (x) { return String(x.id) !== String(song.id); }) : state.favorites.concat([song]); saveLibrary(); if (state.page === "favorites") renderFavorites(); else updateTrackStates(); }
-  function rememberRecent(song) { if (!song) return; state.recent = [song].concat(state.recent.filter(function (x) { return String(x.id) !== String(song.id); })).slice(0, 100); saveLibrary(); }
+  function toggleFavorite(song) { if (!song) return; var found = state.favorites.some(function (x) { return String(x.id) === String(song.id); }); recordLibraryIntent("favorites", song, !found); state.favorites = found ? state.favorites.filter(function (x) { return String(x.id) !== String(song.id); }) : state.favorites.concat([song]); saveLibrary(); if (state.page === "favorites") renderFavorites(); else updateTrackStates(); }
+  function rememberRecent(song) { if (!song) return; recordLibraryIntent("recent", song, true); state.recent = [song].concat(state.recent.filter(function (x) { return String(x.id) !== String(song.id); })).slice(0, 100); saveLibrary(); }
   function parseLyrics(text) {
     var lines = [], plain = [], source = String(text || ""), rows = source.split(/\r?\n/), i, row, match, re, stamp, lyric;
     for (i = 0; i < rows.length; i++) {
@@ -1447,10 +1453,31 @@
   function playRandom(automatic) { var items = playbackItems(), candidates = [], current = state.current, i; for (i = 0; i < items.length; i++) if (!current || String(items[i].id) !== String(current.id)) candidates.push(items[i]); if (!candidates.length) candidates = items; if (candidates.length) play(candidates[Math.floor(Math.random() * candidates.length)], automatic); }
   function handleEnded() { playback.autoSkipCount = 0; if (state.playbackListSource === "queue" && !state.queue.some(function (song) { return sameSong(song, state.current); })) { playRelative(1, true); return; } if (state.playMode === "one") { audio.currentTime = 0; var replay = audio.play(); if (replay && replay.catch) replay.catch(function () {}); return; } if (state.playMode === "shuffle") { playRandom(true); return; } playRelative(1, true); }
   function applyLibrary(data) { if (!data) return; state.favorites = data.favorites || []; state.queue = data.playlists || []; state.recent = data.recent || []; state.authenticated = !!data.authenticated; state.librarySynced = !!data.synced; document.getElementById("queue-count").textContent = state.queue.length; renderQueueButton(); updateTrackStates(); }
-  function saveLibrary(done) { libraryWrite.revision += 1; libraryWrite.pending = true; if (nativePlayer && state.current) savePlayback(); if (done) libraryWrite.callbacks.push(done); flushLibraryWrite(); }
+  // Native playback may restore a track before the first library GET returns.
+  // The server PUT replaces arrays, so never publish a provisional empty library.
+  // Record desired membership (not a toggle against the unseen persisted state).
+  function recordLibraryIntent(kind, song, present) {
+    if (libraryWrite.ready || !song) return;
+    libraryWrite.intents = libraryWrite.intents.filter(function (intent) { return intent.kind !== kind || !sameSong(intent.song, song); });
+    libraryWrite.intents.push({kind: kind, song: song, present: present});
+  }
+  function replayLibraryIntents() {
+    var intents = libraryWrite.intents, i, intent, items;
+    libraryWrite.intents = [];
+    for (i = 0; i < intents.length; i++) {
+      intent = intents[i]; items = state[intent.kind];
+      if (intent.kind === "recent") state.recent = [intent.song].concat(items.filter(function (item) { return !sameSong(item, intent.song); })).slice(0, 100);
+      else if (!intent.present) state[intent.kind] = items.filter(function (item) { return !sameSong(item, intent.song); });
+      else if (!items.some(function (item) { return sameSong(item, intent.song); })) items.push(intent.song);
+    }
+    if (state.playbackListSource === "queue") state.playbackList = state.queue.slice(0);
+    document.getElementById("queue-count").textContent = state.queue.length; renderQueueButton(); updateTrackStates();
+  }
+  function libraryIdentityReady() { return libraryWrite.ready && !libraryWrite.inFlight && !libraryWrite.pending; }
+  function saveLibrary(done) { libraryWrite.revision += 1; libraryWrite.pending = true; if (libraryWrite.ready && nativePlayer && state.current) savePlayback(); if (done) libraryWrite.callbacks.push(done); flushLibraryWrite(); }
   function flushLibraryWrite() {
     var settled = false;
-    if (libraryWrite.inFlight || !libraryWrite.pending) return;
+    if (!libraryWrite.ready || libraryWrite.inFlight || !libraryWrite.pending) return;
     libraryWrite.pending = false; libraryWrite.inFlight = true;
     api("/api/library", "PUT", JSON.stringify({favorites: state.favorites, playlists: state.queue, recent: state.recent}), function (err, data) {
       var callbacks, i;
@@ -1462,7 +1489,30 @@
       for (i = 0; i < callbacks.length; i++) callbacks[i](err, data);
     });
   }
-  function loadLibrary(done) { var revision = libraryWrite.revision; queueLoading.data += 1; updateQueueLoading(); api("/api/library", "GET", null, function (err, data) { if (!err && data && revision === libraryWrite.revision && !libraryWrite.inFlight && !libraryWrite.pending) { applyLibrary(data); if (state.page === "account") renderAccount(); else if (state.page === "favorites") renderFavorites(); } finishQueueData(); if (done) done(err, data); }); }
+  function loadLibrary() {
+    if (libraryWrite.ready || libraryWrite.loading) return;
+    if (libraryWrite.retryTimer) { window.clearTimeout(libraryWrite.retryTimer); libraryWrite.retryTimer = null; }
+    libraryWrite.loading = true; queueLoading.data += 1; updateQueueLoading();
+    api("/api/library", "GET", null, function (err, data) {
+      libraryWrite.loading = false;
+      // Fresh installs may omit recent; malformed arrays are not authoritative.
+      if (!err && data && Array.isArray(data.favorites) && Array.isArray(data.playlists) && (typeof data.recent === "undefined" || Array.isArray(data.recent))) {
+        applyLibrary(data); replayLibraryIntents(); libraryWrite.ready = true;
+        if (!state.detailReturn && !state.detailKind) {
+          if (state.page === "account") renderAccount();
+          else if (state.page === "favorites") renderFavorites();
+          else if (state.page === "queue") { if (state.libraryView === "recent") renderRecent(); else renderQueue(); }
+        }
+        if (libraryWrite.pending && nativePlayer && state.current) savePlayback();
+        flushLibraryWrite();
+      } else {
+        // Preserve provisional actions in memory and retry with a bounded delay.
+        libraryWrite.retryTimer = window.setTimeout(loadLibrary, libraryWrite.retryDelay);
+        libraryWrite.retryDelay = Math.min(15000, libraryWrite.retryDelay * 2);
+      }
+      finishQueueData();
+    });
+  }
   function openLogin(mode) { var root = document.getElementById("modal-root"); state.exitDialog = false; root.removeAttribute("data-exit-dialog"); state.modalPreviousFocus = document.activeElement; root.hidden = false; syncCommentMotion(); root.innerHTML = '<div class="modal" role="dialog"><button id="modal-close" class="modal-close focusable">×</button><h2>明明音乐账号</h2><div class="modal-tabs"><button class="is-active focusable" data-mode="login">登录</button><button class="focusable" data-mode="register">注册</button><button class="focusable" data-mode="reset">找回密码</button></div><form id="auth-form"><div class="field"><label>用户名或邮箱</label><input id="auth-user" class="focusable" autocomplete="username"></div><div class="field"><label>密码</label><input id="auth-pass" class="focusable" type="password" autocomplete="current-password"></div><div id="auth-extra"></div><div class="modal-actions"><button id="auth-scan" type="button" class="scan-button focusable">' + scanIcon() + '<span>扫码登录</span></button><button id="auth-submit" class="primary focusable">登录</button></div><div id="auth-message" class="modal-message" aria-live="polite"></div></form></div>'; document.getElementById("auth-scan").addEventListener("click", function () { openScan(root.getAttribute("data-mode") || "login"); }); document.getElementById("modal-close").addEventListener("click", closeLogin); each(root, "[data-mode]", function (b) { b.addEventListener("click", function () { setAuthMode(b.getAttribute("data-mode")); }); }); document.getElementById("auth-form").addEventListener("submit", submitAuth); setAuthMode(mode || "login"); document.getElementById("auth-user").focus(); }
   function setAuthMode(mode) { var root = document.getElementById("modal-root"), extra = document.getElementById("auth-extra"), submit = document.getElementById("auth-submit"), actions = root.querySelector(".modal-actions"); each(root, "[data-mode]", function (b) { b.classList.toggle("is-active", b.getAttribute("data-mode") === mode); }); extra.innerHTML = mode === "register" ? '<div id="captcha-image" class="captcha-image"></div><div class="field"><label>验证码</label><input id="auth-code" class="focusable" placeholder="请输入验证码"></div>' : mode === "reset" ? '<div class="field"><label>邮箱验证码</label><input id="auth-code" class="focusable"></div><button id="send-reset" type="button" class="link-button focusable">发送验证码</button>' : ''; if (actions) actions.hidden = false; submit.textContent = mode === "register" ? "注册" : mode === "reset" ? "重置密码" : "登录"; root.setAttribute("data-mode", mode); var scan = document.getElementById("auth-scan"); if (scan) { scan.hidden = mode === "reset"; scan.innerHTML = scanIcon() + "<span>扫码" + (mode === "register" ? "注册" : "登录") + "</span>"; } if (mode === "register") api("/api/captcha", "GET", null, function (err, data) { if (!err && data && data.captchaId) root.setAttribute("data-captcha-id", data.captchaId); var svg = data && data.svg, holder = document.getElementById("captcha-image"); if (holder && svg) holder.innerHTML = '<img src="data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) + '" alt="验证码">'; }); if (mode === "reset") document.getElementById("send-reset").addEventListener("click", sendResetCode); }
   function sendResetCode() { var user = document.getElementById("auth-user").value, message = document.getElementById("auth-message"); if (!user) { message.textContent = "请先填写邮箱"; return; } message.textContent = "正在发送验证码…"; api("/api/user", "POST", JSON.stringify({action: "sendResetCode", email: user}), function (err, data) { message.textContent = err || !data || data.code === 0 ? ((data && data.msg) || (err && err.message) || "验证码发送失败") : "验证码已发送，请查收邮箱"; }); }
@@ -1478,9 +1528,8 @@
   }
   function finishAuth(mode) {
     var message = document.getElementById("auth-message");
-    api("/api/library", "PUT", JSON.stringify({favorites: state.favorites, playlists: state.queue, recent: state.recent, merge: true}), function (syncErr, syncData) {
-      if (!syncErr && syncData) applyLibrary(syncData);
-      message.textContent = !syncErr && syncData && syncData.synced ? (mode === "login" ? "登录成功，已同步收藏和播放列表" : "操作成功，已同步收藏和播放列表") : (mode === "login" ? "登录成功，本地数据已保留，云端同步稍后重试" : "操作成功");
+    syncAccount(function (syncErr, synced) {
+      message.textContent = !syncErr && synced ? (mode === "login" ? "登录成功，已同步收藏和播放列表" : "操作成功，已同步收藏和播放列表") : (mode === "login" ? "登录成功，本地数据已保留，云端同步稍后重试" : "操作成功");
       if (state.page === "account") renderAccount();
       setTimeout(closeLogin, 900);
     });
@@ -1502,6 +1551,7 @@
   function submitAuth(e) {
     e.preventDefault();
     var root = document.getElementById("modal-root"), mode = root.getAttribute("data-mode") || "login", user = document.getElementById("auth-user").value, pass = document.getElementById("auth-pass").value, message = document.getElementById("auth-message");
+    if (!libraryIdentityReady()) { message.textContent = "正在加载本地收藏和播放列表，请稍后再试"; return; }
     message.textContent = "正在提交…";
     var body = {action: mode === "register" ? "register" : mode === "reset" ? "resetPasswordByEmail" : (user.indexOf("@") >= 0 ? "loginByEmail" : "login"), username: user, email: user, password: pass, newPassword: pass, captchaId: root.getAttribute("data-captcha-id") || "", captchaCode: (document.getElementById("auth-code") || {}).value || ""};
     api("/api/user", "POST", JSON.stringify(body), function (err, data) {
@@ -1572,6 +1622,7 @@
     document.getElementById("scan-close").onclick = closeScan; document.getElementById("scan-cancel").onclick = closeScan;
     document.getElementById("scan-refresh").onclick = function () { var origin = scan.previousFocus; closeScan(); if (origin && document.body.contains(origin)) origin.focus(); openScan(scope); };
     document.getElementById("scan-cancel").focus();
+    if (scope !== "search" && !libraryIdentityReady()) { document.getElementById("scan-placeholder").textContent = "暂未生成二维码"; document.getElementById("scan-message").textContent = "正在加载本地收藏和播放列表，稍后请刷新二维码"; return; }
     api("/api/scan", "POST", JSON.stringify({scope: scope}), function (err, data) {
       if (state.scan !== scan || generation !== state.scanGeneration) { if (data && data.id) api("/api/scan/" + data.id, "DELETE", null, function () {}); return; }
       if (err || !data || !data.qr) { document.getElementById("scan-placeholder").textContent = "二维码暂不可用"; document.getElementById("scan-message").textContent = data && data.error || err && err.message || "请使用直接输入"; return; }
@@ -1610,6 +1661,7 @@
     }
   }
   function syncAccount(done) {
+    if (!libraryWrite.ready) { done(new Error("本地收藏和播放列表尚未加载"), false); return; }
     api("/api/library", "PUT", JSON.stringify({favorites: state.favorites, playlists: state.queue, recent: state.recent, merge: true}), function (err, data) { if (!err && data) applyLibrary(data); done(err, !!(data && data.synced)); });
   }
   function handleBack() {
