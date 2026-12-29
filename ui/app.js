@@ -48,7 +48,7 @@
       active = document.activeElement;
       if (active && isFocusable(active)) {
         node = active.parentNode;
-        while (node && node !== document.body) {
+        while (node && node.nodeType === 1 && node !== document.body && node !== document.documentElement) {
           style = window.getComputedStyle(node);
           if (/(auto|scroll)/.test(style.overflowY) && node.clientHeight > 0) scrollFocusIntoView(node, active, false);
           node = node.parentNode;
@@ -227,7 +227,7 @@
     });
   }
   function focusRoot() { var modal = document.getElementById("modal-root"); return !modal.hidden ? modal : state.queueOpen ? document.getElementById("queue-popup") : state.playerOpen ? document.getElementById("player-overlay") : document; }
-  function isFocusable(node) { return !!node && document.body.contains(node) && !node.disabled && node.getClientRects().length > 0 && window.getComputedStyle(node).visibility !== "hidden"; }
+  function isFocusable(node) { return !!node && node.nodeType === 1 && node !== document.body && node !== document.documentElement && document.body.contains(node) && !node.disabled && node.getClientRects().length > 0 && window.getComputedStyle(node).visibility !== "hidden"; }
   function visibleFocusables(root) { var all = (root || document).querySelectorAll(".focusable"), visible = [], i; for (i = 0; i < all.length; i++) if (isFocusable(all[i])) visible.push(all[i]); return visible; }
   function firstFocusable(root) { var all = root.querySelectorAll(".focusable"), i; for (i = 0; i < all.length; i++) if (isFocusable(all[i])) return all[i]; return null; }
   function focusableNearIndex(root, index) {
@@ -325,7 +325,7 @@
   }
   function consumeVerticalScrollBoundary(active, code) {
     var root = active.parentNode, target = focusScrollTarget(active), direction = code === 38 ? -1 : 1, m, end, next, style;
-    while (root && root !== document.body) {
+    while (root && root.nodeType === 1 && root !== document.body && root !== document.documentElement) {
       style = window.getComputedStyle(root);
       if (/(auto|scroll)/.test(style.overflowY) && root.clientHeight > 0) {
         m = scrollMetrics(root, target);
@@ -349,7 +349,7 @@
   }
   function focusTarget(target) {
     var previous = document.activeElement, node, row, roots = [], positions = [], i, style;
-    if (!target || !document.body.contains(target)) return;
+    if (!target || target.nodeType !== 1 || target === document.body || target === document.documentElement || !document.body.contains(target)) return;
     if (target.classList.contains("nav-item")) {
       // Sidebar moves do not need content/player geometry or ancestor styles.
       target.focus(); node = target.parentNode;
@@ -358,7 +358,7 @@
     }
     row = parentMatch(target, ".track-row", document);
     node = target.parentNode;
-    while (node && node !== document.body) { style = window.getComputedStyle(node); if (/(auto|scroll)/.test(style.overflowY) && node.clientHeight > 0) { roots.push(node); positions.push(node.scrollTop); } node = node.parentNode; }
+    while (node && node.nodeType === 1 && node !== document.body && node !== document.documentElement) { style = window.getComputedStyle(node); if (/(auto|scroll)/.test(style.overflowY) && node.clientHeight > 0) { roots.push(node); positions.push(node.scrollTop); } node = node.parentNode; }
     if (row && row !== target && window.getComputedStyle(target).visibility === "hidden") row.focus();
     try { target.focus({preventScroll: true}); } catch (ignore) { target.focus(); }
     for (i = 0; i < roots.length; i++) { if (roots[i].scrollTop !== positions[i]) roots[i].scrollTop = positions[i]; if (roots[i].scrollLeft) roots[i].scrollLeft = 0; scrollFocusIntoView(roots[i], row || target, previous === target); }

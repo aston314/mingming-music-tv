@@ -37,6 +37,11 @@ async function run(browser,size,legacy){
  async function walk(selector,direction,limit=50,expected){const key=direction==='top'?'ArrowUp':'ArrowDown';for(let i=0;i<limit;i++){const m=await geometry(selector);if(m.inside&&Math.abs(m.offset-(direction==='top'?0:m.max))<=1&&(!expected||await page.evaluate(sel=>document.activeElement.matches(sel),expected)))return;await press(key);}throw Error('walk did not reach '+direction+' '+selector+' '+JSON.stringify(await geometry(selector)));}
  try{
   await page.goto('http://fixture.test/');await page.waitForSelector('.playlist-card:nth-child(20)');
+  // WebView viewport refresh can run while page replacement temporarily leaves
+  // document.body focused. Its parent chain reaches Document, not an Element.
+  await page.evaluate(()=>{if(document.activeElement)document.activeElement.blur();window.refreshViewport();});
+  await page.waitForTimeout(160);assert.deepEqual(errors,[]);
+
   await focus('.category-tab:first-child');await press('ArrowDown');await press('ArrowDown');await walk('#content','bottom',50,'.playlist-card:nth-child(n+16)');await edge('#content','bottom','home-bottom');
   // Last visual row: not only final DOM card. Verify the actual downward path
   // from another column lands at max without clipping the border.
