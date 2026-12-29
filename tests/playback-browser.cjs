@@ -74,7 +74,20 @@ module.exports = async function testPlayback({browser, url, restart, screenshots
     for (const navPage of ['recommend', 'search', 'playlists', 'queue', 'favorites', 'account']) {
       await page.locator('.nav-item[data-page="' + navPage + '"]').click();
       const subtitleCount = await page.locator('.page-title p').count();
-      assert.equal(subtitleCount, ['queue', 'favorites'].includes(navPage) ? 1 : 0, navPage + ' only keeps its song-count statistic when present');
+      assert.equal(subtitleCount, navPage === 'favorites' ? 1 : 0, navPage + ' avoids duplicate page statistics');
+      if (navPage === 'queue') {
+        // Membership (1) and history (2) are represented by the two existing
+        // tabs, independently of the active two-song playback source.
+        assert.equal(await page.locator('#content .page-title,#recent-current-track').count(), 0, 'queue has a single tab header and no duplicate recent song');
+        await page.waitForFunction(() => document.querySelector('[data-library-tab="queue"] b').textContent === '1');
+        assert.equal(await page.locator('[data-library-tab="queue"] b').textContent(), '1');
+        assert.equal(await page.locator('[data-library-tab="recent"] b').textContent(), '2');
+        assert.equal(await page.locator('[data-library-tab="queue"]').getAttribute('aria-pressed'), 'true');
+        assert.deepEqual(await page.locator('#content .track-row').evaluateAll(rows => rows.map(row => row.getAttribute('data-track-id'))), [tracks[1].id]);
+      } else if (navPage === 'favorites') {
+        assert.match(await page.locator('#content .page-title p').textContent(), /^0\s*首歌曲$/);
+        assert.equal(await page.locator('#content .track-row').count(), 0);
+      }
       const navigationLayout = await page.locator('#content').evaluate(node => ({
         right: node.getBoundingClientRect().right,
         workspaceRight: node.parentNode.getBoundingClientRect().right,
@@ -112,6 +125,10 @@ module.exports = async function testPlayback({browser, url, restart, screenshots
     await page.locator('[data-page="queue"]').click();
     await page.locator('[data-library-tab="recent"]').click();
     const currentRow = page.locator('.track-list [data-track-id="resume-first"]');
+    assert.equal(await page.locator('#content .page-title,#recent-current-track').count(), 0, 'recent uses the existing tab and regular rows only');
+    assert.equal(await page.locator('[data-library-tab="recent"] b').textContent(), '2');
+    assert.equal(await page.locator('[data-library-tab="recent"]').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await page.locator('#content .track-row').evaluateAll(rows => rows.map(row => row.getAttribute('data-track-id'))), tracks.map(track => track.id), 'history keeps all saved songs once');
     assert.equal(await page.locator('#side-lyrics').count(), 0, 'recent playback keeps the full content width');
     await page.waitForSelector('.track-list .is-current .track-playing svg');
     assert.equal(await currentRow.locator('.equalizer-bar').first().evaluate(el => getComputedStyle(el).animationPlayState), 'paused');
