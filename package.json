@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "check": "node scripts/check_ui.cjs",
-    "test:browser": "node scripts/test_browser.cjs"
+    "test:browser": "node scripts/test_browser.cjs",
+    "test:navigation": "node tests/navigation-density-browser.cjs"
   },
   "devDependencies": {
     "acorn": "8.15.0",
