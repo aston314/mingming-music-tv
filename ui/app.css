@@ -736,3 +736,7 @@ body{width:100%;height:100%;margin:0;overflow:hidden;background:#101713}
 .overlay-song-heading{position:relative}
 #overlay-title-scroll-hint{position:absolute;left:4px;bottom:-19px;color:#acbeb0;font-size:13px;line-height:1.2;pointer-events:none}
 #overlay-title-scroll-hint[hidden]{display:none!important}
+
+/* Long noninteractive update notes are a bounded reading region only when needed. */
+.settings-release-notes{max-height:240px;overflow-y:auto;overflow-wrap:break-word;word-wrap:break-word;padding:4px 10px 8px}
+.settings-release-notes.focusable:focus{outline:none;box-shadow:inset 0 0 0 2px #fff;border-radius:7px}

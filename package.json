@@ -6,7 +6,8 @@
     "test:browser": "node scripts/test_browser.cjs",
     "test:navigation": "node tests/navigation-density-browser.cjs",
     "test:library-hydration": "node tests/library-hydration-browser.cjs",
-    "test:ux-refinement": "node tests/ux-refinement-browser.cjs"
+    "test:ux-refinement": "node tests/ux-refinement-browser.cjs",
+    "test:scroll-boundaries": "node tests/scroll-boundaries-browser.cjs"
   },
   "devDependencies": {
     "acorn": "8.15.0",

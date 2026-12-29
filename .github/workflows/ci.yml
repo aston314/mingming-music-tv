@@ -42,6 +42,7 @@ jobs:
           npm run test:navigation
           npm run test:library-hydration
           npm run test:ux-refinement
+          npm run test:scroll-boundaries
       - name: Android SDK and NDK
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
       - name: Embedded Android executables

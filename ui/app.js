@@ -279,16 +279,73 @@
     return contentEntry();
   }
   function focusInitial() { var root = focusRoot(), target; if (root === document) target = activeNav(); else if (state.queueOpen && root.id === "queue-popup") target = root.querySelector(".track-row") || document.getElementById("queue-popup-close"); else target = firstFocusable(root); focusTarget(target); }
+  function focusScrollTarget(node) { return parentMatch(node, ".track-row", document) || node; }
+  function scrollMetrics(root, target) {
+    var clip = rectOf(root), r = rectOf(target), top = clip.top + root.clientTop;
+    return {top: r.top - top, bottom: r.bottom - top, height: r.height, visible: root.clientHeight, max: Math.max(0, root.scrollHeight - root.clientHeight), offset: root.scrollTop};
+  }
+  function boundaryRow(root, target, direction) {
+    var all = root.querySelectorAll(".focusable"), i = direction < 0 ? 0 : all.length - 1, edge, a, b;
+    for (; i >= 0 && i < all.length; i += direction < 0 ? 1 : -1) {
+      if (!isFocusable(all[i])) continue;
+      edge = focusScrollTarget(all[i]);
+      if (edge === target || edge.contains(target) || target.contains(edge)) return true;
+      // Every card in the first/last visual row, not just the first/last DOM
+      // card, belongs to that boundary. Nested action buttons use their row.
+      a = rectOf(target); b = rectOf(edge);
+      return a.top < b.bottom - 1 && a.bottom > b.top + 1;
+    }
+    return false;
+  }
+  function edgeOffset(root, target, m, direction) {
+    var end = direction < 0 ? 0 : m.max, top = m.top + m.offset - end, bottom = m.bottom + m.offset - end;
+    // Skip the endpoint search on interior rows and when reaching that edge
+    // would clip the focus ring. Geometry is the actual scrollport client box.
+    if (m.max <= 1 || top < 4.5 || bottom > m.visible - 4.5) return null;
+    return boundaryRow(root, target, direction) ? end : null;
+  }
   function scrollFocusIntoView(root, target, keepTallPosition) {
-    var rootRect, targetRect, top, bottom, padding = 8, next, max;
+    var m, padding = 8, next, first, last;
     if (!root || !target || root.clientHeight <= 0) return;
-    rootRect = rectOf(root); targetRect = rectOf(target);
-    top = targetRect.top - rootRect.top; bottom = targetRect.bottom - rootRect.top; next = root.scrollTop;
-    if (targetRect.height > root.clientHeight - padding * 2) { if (!keepTallPosition || bottom < padding || top > root.clientHeight - padding) next += top - padding; }
-    else if (top < padding) next += top - padding;
-    else if (bottom > root.clientHeight - padding) next += bottom - (root.clientHeight - padding);
-    max = Math.max(0, root.scrollHeight - root.clientHeight); next = Math.max(0, Math.min(max, next));
-    if (root.scrollTop !== next) root.scrollTop = next;
+    m = scrollMetrics(root, target); if (m.max <= 1) return;
+    next = m.offset;
+    if (m.height > m.visible - padding * 2) {
+      if (!keepTallPosition || m.bottom < padding || m.top > m.visible - padding) next += m.top - padding;
+    } else {
+      if (m.top < padding) next += m.top - padding;
+      else if (m.bottom > m.visible - padding) next += m.bottom - (m.visible - padding);
+      first = edgeOffset(root, target, m, -1); last = edgeOffset(root, target, m, 1);
+      // If the same row is both edges, preserve the nearest boundary.
+      if (first !== null && last !== null) next = m.offset <= m.max / 2 ? first : last;
+      else if (first !== null) next = first;
+      else if (last !== null) next = last;
+    }
+    next = Math.max(0, Math.min(m.max, next));
+    if (Math.abs(root.scrollTop - next) > .5) root.scrollTop = next;
+  }
+  function consumeVerticalScrollBoundary(active, code) {
+    var root = active.parentNode, target = focusScrollTarget(active), direction = code === 38 ? -1 : 1, m, end, next, style;
+    while (root && root !== document.body) {
+      style = window.getComputedStyle(root);
+      if (/(auto|scroll)/.test(style.overflowY) && root.clientHeight > 0) {
+        m = scrollMetrics(root, target);
+        if (m.max > 1) {
+          // An exceptionally tall focusable card/comment is itself a reading
+          // region. Scroll within it first; never skip its unseen text.
+          if (m.height > m.visible - 16) {
+            next = m.offset;
+            if (direction > 0 && m.bottom > m.visible - 8) next += Math.min(m.visible * .7, m.bottom - m.visible + 8);
+            else if (direction < 0 && m.top < 8) next -= Math.min(m.visible * .7, 8 - m.top);
+            next = Math.max(0, Math.min(m.max, next));
+            if (Math.abs(next - m.offset) > 1) { root.scrollTop = next; return true; }
+          }
+          end = edgeOffset(root, target, m, direction);
+          if (end !== null && Math.abs(end - m.offset) > 1) { root.scrollTop = end; return true; }
+        }
+      }
+      root = root.parentNode;
+    }
+    return false;
   }
   function focusTarget(target) {
     var previous = document.activeElement, node, row, roots = [], positions = [], i, style;
@@ -396,6 +453,7 @@
     if (code === 4 || code === 27) { handleBack(); return; }
     if (!isFocusable(active) || !active.classList.contains("focusable") || (root !== document && !root.contains(active))) { focusInitial(); active = document.activeElement; }
     if (!active || !active.classList.contains("focusable")) return;
+    if ((code === 38 || code === 40) && consumeVerticalScrollBoundary(active, code)) return;
     if (root === document && active.classList.contains("nav-item") && (code === 38 || code === 40)) {
       navs = visibleFocusables(document.querySelector(".sidebar")); index = navs.indexOf(active);
       target = code === 38 ? navs[Math.max(0, index - 1)] : navs[index + 1] || document.getElementById("now-playing");
@@ -914,7 +972,20 @@
       install.setAttribute("aria-disabled", busy ? "true" : "false");
       setTextIfChanged(install, "查看更新 " + (parsed.latest_version || ""));
     }
-    if (note) { note.hidden = !available || !parsed.latest_notes; setTextIfChanged(note, parsed.latest_notes || ""); }
+    if (note) {
+      var previousFocus = document.activeElement, pane = document.getElementById("settings-pane"), noteVisible, reading;
+      note.hidden = !available || !parsed.latest_notes; setTextIfChanged(note, parsed.latest_notes || "");
+      noteVisible = !note.hidden && pane;
+      if (noteVisible) {
+        var tailSpace = (parseFloat(window.getComputedStyle(note).marginBottom) || 0) + (parseFloat(window.getComputedStyle(pane).paddingBottom) || 0);
+        var maxHeight = Math.max(40, Math.min(240, pane.clientHeight - tailSpace - 12)) + "px";
+        if (note.style.maxHeight !== maxHeight) note.style.maxHeight = maxHeight;
+      }
+      reading = noteVisible && (note.scrollHeight > note.clientHeight + 1 || rectOf(note).bottom - rectOf(button).top > pane.clientHeight - 16);
+      note.classList.toggle("focusable", !!reading);
+      if (reading) note.tabIndex = 0;
+      else { note.removeAttribute("tabindex"); if (previousFocus === note) focusTarget(available ? install || button : button); }
+    }
   }
   function updatePromptSafe() {
     var active = document.activeElement;
@@ -972,11 +1043,16 @@
       focusTarget(target || active); return true;
     }
     if (!pane.contains(active)) return false;
+    if (active.id === "settings-release-notes" && (code === 38 || code === 40)) {
+      var oldTop = active.scrollTop, maxTop = Math.max(0, active.scrollHeight - active.clientHeight);
+      active.scrollTop = Math.max(0, Math.min(maxTop, oldTop + (code === 38 ? -1 : 1) * active.clientHeight * .75));
+      if (Math.abs(active.scrollTop - oldTop) > 1) return true;
+    }
     nodes = visibleFocusables(pane);
     target = nearestFocus(code, active, nodes);
     if (code === 37 && !target) target = selectedSettingsCategory();
-    if (code === 38 && !target) { pane.scrollTop = 0; return true; }
-    if (code === 40 && !target) { if (pane.scrollTop < pane.scrollHeight - pane.clientHeight - 2) { pane.scrollTop = pane.scrollHeight; return true; } focusMemory.footerReturn = bookmark(content); target = document.getElementById("now-playing"); }
+    if (code === 38 && !target) return true;
+    if (code === 40 && !target) { focusMemory.footerReturn = bookmark(content); target = document.getElementById("now-playing"); }
     focusTarget(target || active); return true;
   }
   function renderSettings() {
@@ -989,7 +1065,7 @@
     } else if (settingsCategory === "playback") {
       body = settingsRow("全屏评论", "进入全屏播放器时默认显示评论区域", settingsOption("settings-comments-default", showComments ? "显示" : "隐藏", showComments));
     } else {
-      body = '<section class="settings-row"><div class="settings-row-copy"><h3>当前版本 <strong id="settings-current-version">—</strong></h3><p id="settings-update-state" role="status" aria-live="polite">启动、返回前台及每小时自动检查，播放时不打扰。</p></div><div class="settings-actions"><button id="settings-check-update" class="account-action account-secondary focusable" type="button">检查更新</button><button id="settings-install-update" class="account-action account-primary focusable" type="button" hidden>查看更新</button></div></section><p id="settings-release-notes" class="settings-release-notes" hidden></p>';
+      body = '<section class="settings-row"><div class="settings-row-copy"><h3>当前版本 <strong id="settings-current-version">—</strong></h3><p id="settings-update-state" role="status" aria-live="polite">启动、返回前台及每小时自动检查，播放时不打扰。</p></div><div class="settings-actions"><button id="settings-check-update" class="account-action account-secondary focusable" type="button">检查更新</button><button id="settings-install-update" class="account-action account-primary focusable" type="button" hidden>查看更新</button></div></section><p id="settings-release-notes" class="settings-release-notes" role="region" aria-label="更新说明" hidden></p>';
     }
     content.innerHTML = '<div class="settings-page"><div class="settings-rail" id="settings-rail" aria-label="设置分类">' + settingsCategories.map(function (category) { return '<button id="settings-category-' + category.id + '" data-settings-category="' + category.id + '" class="settings-category focusable' + (category.id === settingsCategory ? ' is-active' : '') + '" aria-pressed="' + (category.id === settingsCategory ? 'true' : 'false') + '" type="button">' + esc(category.label) + (category.id === "system" ? updateBadge() : '') + '</button>'; }).join("") + '</div><section id="settings-pane" class="settings-pane" aria-label="' + esc(label) + '"><h2>' + esc(label) + '</h2>' + body + '</section></div>';
     document.getElementById("settings-pane").scrollTop = oldTop;
