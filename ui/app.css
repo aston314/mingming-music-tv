@@ -758,3 +758,54 @@ body{width:100%;height:100%;margin:0;overflow:hidden;background:#101713}
 .player-overlay-head>#player-close{flex-shrink:0}
 .player-overlay-head>div{flex:1 1 0;min-width:0;max-width:none;overflow:hidden}
 .player-overlay-head .overlay-track-meta{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.25;max-height:2.5em;white-space:normal;word-wrap:break-word;overflow-wrap:break-word;text-overflow:ellipsis;overflow:hidden}
+
+/* Artwork-only focus. The card remains a full clickable/focusable target,
+   but never paints a differently sized tile behind a wrapped title.
+   The 6px inset absorbs the 3px ring and 1.02x artwork zoom at grid edges. */
+.playlist-card,.music-card,.album-card,
+.layout-soft .playlist-card,.layout-soft .music-card,.layout-soft .album-card,
+.playlist-card:hover,.music-card:hover,.album-card:hover,
+.playlist-card:focus,.music-card:focus,.album-card:focus,
+.layout-soft .playlist-card:focus,.layout-soft .music-card:focus,.layout-soft .album-card:focus{
+  padding:6px;border:0;border-radius:8px;background:transparent;box-shadow:none;outline:none;overflow:visible
+}
+.playlist-cover,.music-card .poster-cover,.album-card .poster-cover{
+  border-radius:8px;overflow:hidden;box-shadow:none;transform-origin:center;-webkit-transform-origin:center;
+  transition:transform .12s ease;-webkit-transition:-webkit-transform .12s ease
+}
+.playlist-cover img,.poster-cover img{border-radius:inherit}
+.playlist-card:focus>.playlist-cover,.music-card:focus>.poster-cover,.album-card:focus>.poster-cover{
+  box-shadow:0 0 0 3px #c7f38d;transform:scale(1.02);-webkit-transform:scale(1.02)
+}
+.reduced-motion .playlist-card:focus>.playlist-cover,.reduced-motion .music-card:focus>.poster-cover,.reduced-motion .album-card:focus>.poster-cover{transform:none;-webkit-transform:none}
+@media (prefers-reduced-motion:reduce){
+  .playlist-cover,.poster-cover{transition:none;-webkit-transition:none}
+  .playlist-card:focus>.playlist-cover,.music-card:focus>.poster-cover,.album-card:focus>.poster-cover{transform:none;-webkit-transform:none}
+}
+
+/* Full-width transport: only its primary play/pause control is filled.
+   Preserve the original row order, accessible labels, title/lyric layout
+   and seek thumb. Keep a safe focus gap to the window bottom. */
+.player-bar,.layout-soft .player-bar{
+  height:92px;flex:0 0 92px;margin:0;padding:8px 24px;gap:14px;
+  border:0;border-top:1px solid rgba(150,185,153,.16);border-radius:0;background:#111e16;box-shadow:none
+}
+.legacy-layout .player-bar{gap:0}
+.legacy-layout .player-bar>*+*{margin-left:14px}
+.player-bar .control-pill{flex:0 0 42px;width:42px;height:42px;border-radius:50%;padding:0;background:transparent;color:#e5eee6}
+.player-bar #play-mode[data-play-mode="one"],.player-bar #play-mode[data-play-mode="shuffle"]{color:#c7f38d}
+.player-bar .control-pill:focus,.player-bar .player-controls .icon-button:focus{
+  outline:none;background:#2a4030;box-shadow:0 0 0 2px #fff
+}
+.player-bar .player-controls .play-button:focus{outline:none;box-shadow:0 0 0 3px #111e16,0 0 0 5px #fff}
+
+.legacy-layout .player-bar .control-pill:focus,.legacy-layout .player-bar .player-controls .icon-button:focus{box-shadow:0 0 0 2px #fff!important}
+.legacy-layout .player-bar .player-controls .play-button:focus{box-shadow:0 0 0 3px #111e16,0 0 0 5px #fff!important}
+
+/* Match the fixed-canvas content margins across every navigation page.
+   Spacing remains large enough for the artwork ring at the clipping edge. */
+.content{padding-left:24px;padding-right:24px}
+
+/* Override the older WebView's generic outer ring only for artwork cards. */
+.legacy-layout .playlist-card.focusable:focus,.legacy-layout .music-card.focusable:focus,.legacy-layout .album-card.focusable:focus,
+.legacy-layout .playlist-card.focusable.has-focus,.legacy-layout .music-card.focusable.has-focus,.legacy-layout .album-card.focusable.has-focus{box-shadow:none!important}
