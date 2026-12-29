@@ -85,15 +85,17 @@ async function runFocusAudit(stage) {
     document.getElementById('search-input').value='焦点搜索';document.getElementById('search-form').dispatchEvent(new Event('submit',{cancelable:true}));await auditWait(100);
     auditFocus('[data-track-id="search-2"]');auditMove(22);auditCheck(document.activeElement.getAttribute('data-action')==='artist-info','row right enters artist info first');auditMove(22);var action=document.activeElement;document.getElementById('content').scrollTop=99999;await auditWait(50);auditCheck(document.activeElement===action,'append loading retains node');await auditWait(220);auditCheck(document.activeElement.getAttribute('data-action')==='queue'&&document.activeElement.closest('.track-row').getAttribute('data-track-id')==='search-2','append completion restores same action');auditVisible(document.activeElement,'append focus');
     auditCheck(document.querySelectorAll('#search-results .track-row').length===47,'search append adds distinct page');await auditSweep('#content');
-    auditFocus('#clear-search-history');document.activeElement.click();auditCheck(document.activeElement.id==='search-input','clear history restores input');
+    auditFocus('#search-history-toggle');document.activeElement.click();auditFocus('#clear-search-history');document.activeElement.click();auditCheck(document.activeElement.id==='search-input','clear history restores input');
     page('queue');
     document.getElementById('content').focus();auditCheck(getComputedStyle(document.activeElement).outlineStyle==='none','content has no native focus frame');auditMove(22);auditCheck(document.getElementById('content').contains(document.activeElement)&&document.activeElement.classList.contains('focusable'),'D-pad recovers from noninteractive content focus');
-    auditPath('#recent-current-track',22,'#recent-current-track [data-action="queue"]');auditMove(22);auditCheck(document.activeElement.matches('#recent-current-track [data-action="favorite"]'),'hero right reaches favorite');auditMove(21);auditMove(21);auditCheck(document.activeElement.id==='recent-current-track','hero left returns row');
-    auditPath('#recent-current-track',20,'.track-list .track-row');auditMove(19);auditCheck(document.activeElement.id==='recent-current-track','first regular row up returns hero');auditMove(19);auditCheck(document.activeElement.hasAttribute('data-library-tab'),'hero up reaches tabs');
-    auditPath('#recent-current-track',21,'[data-page="queue"]');auditMove(22);auditCheck(document.activeElement.id==='recent-current-track','sidebar restores hero rather than duplicate song');
-    auditCheck(document.querySelectorAll('#recent-current-track .track-action svg').length===2&&!document.querySelector('#recent-current-track .small-button'),'hero uses shared SVG actions');
-    auditFocus('#recent-current-track [data-action="favorite"]');var heroSong=document.activeElement.closest('.track-row').getAttribute('data-track-id'),selected=document.activeElement.getAttribute('aria-pressed');document.activeElement.click();auditCheck(document.activeElement.getAttribute('aria-pressed')!==selected,'hero favorite toggles');var duplicate=document.querySelector('.track-list [data-track-id="'+heroSong+'"] [data-action="favorite"]');auditCheck(!duplicate||duplicate.getAttribute('aria-pressed')===document.activeElement.getAttribute('aria-pressed'),'hero favorite syncs duplicate song');document.activeElement.click();
-    page('queue');auditFocus('[data-library-tab="recent"]');document.activeElement.click();auditCheck(document.activeElement.getAttribute('data-library-tab')==='recent','recent tab retains focus');auditFocus('#recent-current-track [data-action="queue"]');document.activeElement.click();auditCheck(document.activeElement.getAttribute('data-action')==='queue'&&document.activeElement.closest('.track-row').id==='recent-current-track','hero add retains focus');await auditSweep('#content');
+    auditCheck(!document.getElementById('recent-current-track')&&!document.querySelector('#content .page-title'),'queue uses a single tab header and no duplicate hero');
+    var firstRow='.track-list .track-row:first-child';
+    auditPath(firstRow,22,firstRow+' [data-action="artist-info"]');auditMove(22);auditCheck(document.activeElement.getAttribute('data-action')==='remove-queue','queue song reaches remove');auditMove(21);auditMove(21);auditCheck(document.activeElement.matches(firstRow),'actions left return song');
+    auditPath(firstRow,19,'[data-library-tab]','first song up reaches tabs');
+    auditPath(firstRow,21,'[data-page="queue"]');auditMove(22);auditCheck(document.activeElement.matches(firstRow),'sidebar restores song');
+    page('queue');auditFocus('[data-library-tab="recent"]');document.activeElement.click();auditCheck(document.activeElement.getAttribute('data-library-tab')==='recent','recent tab retains focus');
+    auditCheck(!document.getElementById('recent-current-track'),'recent does not duplicate the first song');
+    auditFocus(firstRow+' [data-action="queue"]');document.activeElement.click();auditCheck(document.activeElement.getAttribute('data-action')==='queue'&&document.activeElement.closest('.track-row').matches(firstRow),'recent add retains row focus');document.activeElement.click();await auditSweep('#content');
     auditFocus('[data-library-tab="queue"]');document.activeElement.click();auditCheck(document.activeElement.getAttribute('data-library-tab')==='queue','queue tab retains focus');await auditSweep('#content');
     var last=document.querySelector('.track-row:last-child');auditFocus(last);auditMove(20);auditCheck(document.activeElement.id==='now-playing','last song down reaches current playback');auditMove(19);auditCheck(document.activeElement.getAttribute('data-track-id')===last.getAttribute('data-track-id'),'current playback up restores last song');
     var footer=['now-playing','play-mode','queue-open','prev','play','next'];for(var i=0;i<footer.length;i++){auditPath('#'+footer[i],21,'#'+footer[Math.max(0,i-1)],'footer left '+footer[i]);auditPath('#'+footer[i],22,i===footer.length-1?'#seek':'#'+footer[i+1],'footer right '+footer[i]);if(i>0)auditPath('#'+footer[i],19,'.track-list .track-row:last-child','footer up restores content');auditPath('#'+footer[i],20,'#'+footer[i],'footer bottom boundary');}
@@ -133,15 +135,14 @@ async function runFocusAudit(stage) {
     document.getElementById('exit-cancel').click();
     auditCheck(document.getElementById('modal-root').hidden&&document.activeElement.id==='nav-recommend','cancel button restores focus');
     page('queue');auditFocus('[data-library-tab="recent"]');document.activeElement.click();
-    var heroSelector='#recent-current-track [data-action="queue"]', duplicateSelector='.track-list .track-row:first-child [data-action="queue"]', songID=document.getElementById('recent-current-track').getAttribute('data-track-id');
-    auditCheck(document.querySelector(heroSelector).getAttribute('aria-pressed')==='true','queued hero initially shows delete');
-    auditFocus(heroSelector);document.activeElement.click();
-    auditCheck(document.activeElement.matches(heroSelector),'hero toggle preserves hero focus');
-    auditCheck(document.querySelector(heroSelector).getAttribute('aria-pressed')==='false'&&document.querySelector(duplicateSelector).getAttribute('aria-pressed')==='false','removing hero syncs duplicate add icons');await auditUntil(function(){return a.libraryWrites===0;});
+    var duplicateSelector='.track-list .track-row:first-child [data-action="queue"]', songID=document.querySelector('.track-list .track-row:first-child').getAttribute('data-track-id');
+    auditCheck(!document.getElementById('recent-current-track'),'recent has only one row per song');
+    auditCheck(document.querySelector(duplicateSelector).getAttribute('aria-pressed')==='true','queued song initially shows delete');
+    auditFocus(duplicateSelector);document.activeElement.click();
+    auditCheck(document.activeElement.matches(duplicateSelector)&&document.activeElement.getAttribute('aria-pressed')==='false','removing song updates focused add icon');await auditUntil(function(){return a.libraryWrites===0;});
     var plusIcon=document.querySelector(duplicateSelector).innerHTML;
     auditFocus(duplicateSelector);document.activeElement.click();
-    auditCheck(document.activeElement.matches(duplicateSelector),'duplicate toggle keeps regular row focus');
-    auditCheck(document.querySelector(heroSelector).getAttribute('aria-pressed')==='true'&&document.querySelector(duplicateSelector).innerHTML!==plusIcon,'adding duplicate syncs delete icons');await auditUntil(function(){return a.libraryWrites===0;});
+    auditCheck(document.activeElement.matches(duplicateSelector)&&document.activeElement.innerHTML!==plusIcon,'adding song restores delete icon and row focus');await auditUntil(function(){return a.libraryWrites===0;});
     var send=XMLHttpRequest.prototype.send, writes=0, activeWrites=0, maxWrites=0, title=document.getElementById('player-title').textContent;
     XMLHttpRequest.prototype.send=function(body){var xhr=this;if(xhr.auditURL==='/api/library'&&body){writes++;activeWrites++;maxWrites=Math.max(maxWrites,activeWrites);var handler=xhr.onreadystatechange,settled=false;xhr.onreadystatechange=function(){if(xhr.readyState===4&&!settled){settled=true;activeWrites--;}if(handler)handler();};setTimeout(function(){send.call(xhr,body);},writes===1?350:40);}else return send.apply(this,arguments);};
     try {
@@ -163,8 +164,8 @@ async function runFocusAudit(stage) {
     page('search');await auditWait();document.getElementById('search-input').value='分页失败检查';document.getElementById('search-form').dispatchEvent(new Event('submit',{cancelable:true}));await auditWait(100);
     auditFocus('[data-track-id="search-2"]');auditMove(22);auditMove(22);var retained=document.activeElement;a.failAppend=true;document.getElementById('content').scrollTop=99999;await auditWait(240);
     auditCheck(document.querySelectorAll('#search-results .track-row').length===30,'failed append preserves results');auditCheck(document.activeElement===retained,'failed append preserves focus');
-    a.failAppend=false;document.getElementById('content').scrollTop=0;await auditWait(30);document.getElementById('content').scrollTop=99999;await auditWait(240);
-    auditCheck(document.querySelectorAll('#search-results .track-row').length===47,'append retry loads second page');auditCheck(document.activeElement.getAttribute('data-action')==='queue'&&document.activeElement.closest('.track-row').getAttribute('data-track-id')==='search-2','append retry restores song action');auditVisible(document.activeElement,'append retry');
+    a.failAppend=false;auditFocus('#search-results .track-row:last-child');auditMove(20);auditCheck(document.activeElement.id==='search-more-retry','last result down reaches explicit retry');document.activeElement.click();await auditWait(240);
+    auditCheck(document.querySelectorAll('#search-results .track-row').length===47,'append retry loads second page');auditCheck(document.activeElement.getAttribute('data-track-id')==='search-30','append retry enters first added result');auditVisible(document.activeElement,'append retry');
   } else if(stage==='empty') {
     await fetch('/api/library',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({favorites:[],playlists:[],recent:[]})});
     return {reloadRequired:true};

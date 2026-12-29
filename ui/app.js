@@ -56,6 +56,7 @@
       }
       if (typeof centerLyrics === "function") centerLyrics();
       scheduleFooterHeading();
+      layoutOverlaySongTitle();
       updateLyrics(playbackPosition(), true);
     }, 100);
   }
@@ -335,7 +336,7 @@
     next = index + (code === 40 ? 1 : -1);
     if (rows[next]) return rows[next];
     if (state.queueOpen) return code === 38 ? document.getElementById("queue-popup-close") : active;
-    if (code === 40) { focusMemory.footerReturn = bookmark(content); return document.getElementById("now-playing"); }
+    if (code === 40) { if (state.page === "search" && document.getElementById("search-more-retry")) return document.getElementById("search-more-retry"); focusMemory.footerReturn = bookmark(content); return document.getElementById("now-playing"); }
     return nearestFocus(code, row, Array.prototype.filter.call(content.querySelectorAll(".focusable:not(.track-row):not(.track-action)"), isFocusable)) || row;
   }
   function albumCardFocus(code, active) {
@@ -362,9 +363,14 @@
       else if (code === 40) target = active;
       else return false;
     } else if (state.playerOpen) {
-      if (active.id === "player-close") target = code === 39 ? toggle : code === 40 ? document.getElementById("overlay-favorite") : active;
+      if (active.id === "player-close") target = code === 39 ? toggle : code === 40 ? (document.getElementById("overlay-title").classList.contains("focusable") ? document.getElementById("overlay-title") : document.getElementById("overlay-favorite")) : active;
       else if (active === toggle) target = code === 37 ? document.getElementById("player-close") : code === 40 ? (state.commentsHidden ? document.getElementById("overlay-favorite") : commentEntry) : active;
-      else if (active.id === "overlay-favorite") target = code === 40 ? document.getElementById("overlay-seek") : code === 39 ? document.getElementById("overlay-artist-info") : code === 38 ? document.getElementById("player-close") : active;
+      else if (active.id === "overlay-title") {
+        if (code === 38 && active.scrollTop > 0) { active.scrollTop -= Math.max(30, active.clientHeight * .75); return true; }
+        if (code === 40 && active.scrollTop + active.clientHeight < active.scrollHeight - 1) { active.scrollTop += Math.max(30, active.clientHeight * .75); return true; }
+        target = code === 38 ? document.getElementById("player-close") : code === 40 ? document.getElementById("overlay-seek") : code === 39 ? document.getElementById("overlay-favorite") : active;
+      }
+      else if (active.id === "overlay-favorite") target = code === 40 ? document.getElementById("overlay-seek") : code === 39 ? document.getElementById("overlay-artist-info") : code === 38 ? document.getElementById("player-close") : document.getElementById("overlay-title").classList.contains("focusable") ? document.getElementById("overlay-title") : active;
       else if (active.id === "overlay-artist-info") target = code === 37 ? document.getElementById("overlay-favorite") : code === 40 ? document.getElementById("overlay-seek") : code === 39 ? commentEntry : code === 38 ? document.getElementById("player-close") : active;
       else if (comments.contains(active) || active === comments) {
         if (comment && (code === 38 || code === 40)) { var commentRect = rectOf(comment), viewRect = rectOf(comments), oldTop = comments.scrollTop; if (code === 40 && commentRect.bottom > viewRect.bottom - 8) comments.scrollTop += Math.min(comments.clientHeight * .45, commentRect.bottom - viewRect.bottom + 8); else if (code === 38 && commentRect.top < viewRect.top + 8) comments.scrollTop -= Math.min(comments.clientHeight * .45, viewRect.top + 8 - commentRect.top); if (comments.scrollTop !== oldTop) return true; }
@@ -542,10 +548,65 @@
 
   function renderCategoryControls() { var tabs = "", subs = "", i, group = state.catalogue[state.categoryIndex] || {items: []}; for (i = 0; i < state.catalogue.length; i++) tabs += '<button class="category-tab focusable' + (i === state.categoryIndex ? ' is-active' : '') + '" aria-pressed="' + (i === state.categoryIndex ? "true" : "false") + '" data-category-index="' + i + '">' + esc(state.catalogue[i].name) + '</button>'; for (i = 0; i < group.items.length; i++) subs += '<button class="subcat-tab focusable' + (group.items[i] === state.activeCat ? ' is-active' : '') + '" aria-pressed="' + (group.items[i] === state.activeCat ? "true" : "false") + '" data-subcat="' + esc(group.items[i]) + '">' + esc(group.items[i]) + '</button>'; return '<div class="category-tabs">' + tabs + '</div><div class="subcategory-tabs">' + subs + '</div>'; }
   function bindCategoryControls() { each(content, "[data-category-index]", function (button) { button.addEventListener("click", function () { state.categoryIndex = parseInt(button.getAttribute("data-category-index"), 10); state.activeCat = state.catalogue[state.categoryIndex].items[0]; renderRecommendBody(); }); }); each(content, "[data-subcat]", function (button) { button.addEventListener("click", function () { state.activeCat = button.getAttribute("data-subcat"); renderRecommendBody(); }); }); }
-  function renderPlaylistGrid(items, error) { var box = document.getElementById("recommend-playlists"); if (!box) return; state.playlists = items || []; box.innerHTML = error ? '<div class="state error">' + esc(error.message) + '</div>' : (state.playlists.length ? state.playlists.map(playlistCard).join("") : '<div class="empty">暂无该分类歌单</div>'); bindPlaylistActions(box, "recommend"); }
-  function loadRecommendPlaylists() { var cat = state.activeCat, requestBox = document.getElementById("recommend-playlists"), box = document.getElementById("recommend-playlists"); if (box) box.innerHTML = '<div class="state">正在加载歌单…</div>'; api("/api/netease/catplaylists?cat=" + encodeURIComponent(state.activeCat) + "&offset=0&limit=20&order=hot", "GET", null, function (err, data) { if (state.page !== "recommend" || state.detailReturn || state.activeCat !== cat || requestBox !== document.getElementById("recommend-playlists")) return; renderPlaylistGrid(data && (data.playlists || data.data || data.items) || [], err); }); }
+  function retryState(message, id) {
+    return '<div class="state error retry-state' + (id === "recommend-catalog-retry" ? ' catalog-retry-state' : '') + '"><span>' + esc(message) + '</span><button id="' + id + '" class="retry-button focusable" type="button">重试</button></div>';
+  }
+  function retryBusy(button) {
+    if (!button) return;
+    button.setAttribute("aria-disabled", "true"); button.textContent = "正在重试…";
+  }
+  function renderPlaylistGrid(items, error, retry) {
+    var box = document.getElementById("recommend-playlists"), ownsFocus = retry && document.activeElement === retry, button;
+    if (!box) return;
+    state.playlists = items || [];
+    box.innerHTML = error ? retryState(error.message, "recommend-retry") : (state.playlists.length ? state.playlists.map(playlistCard).join("") : '<div class="empty">暂无该分类歌单</div>');
+    button = document.getElementById("recommend-retry");
+    if (button) button.addEventListener("click", function () { if (button.getAttribute("aria-disabled") !== "true") loadRecommendPlaylists(button); });
+    bindPlaylistActions(box, "recommend");
+    if (ownsFocus && focusRoot() === document) focusTarget(button || box.querySelector(".playlist-card") || content.querySelector(".subcat-tab.is-active") || activeNav());
+  }
+  function loadRecommendPlaylists(retry) {
+    var cat = state.activeCat, box = document.getElementById("recommend-playlists"), request = (state.recommendPlaylistRequest || 0) + 1;
+    state.recommendPlaylistRequest = request;
+    if (retry) retryBusy(retry); else if (box) box.innerHTML = '<div class="state">正在加载歌单…</div>';
+    api("/api/netease/catplaylists?cat=" + encodeURIComponent(cat) + "&offset=0&limit=20&order=hot", "GET", null, function (err, data) {
+      if (state.page !== "recommend" || state.detailReturn || state.recommendPlaylistRequest !== request || state.activeCat !== cat || box !== document.getElementById("recommend-playlists")) return;
+      renderPlaylistGrid(data && (data.playlists || data.data || data.items) || [], err, retry);
+    });
+  }
   function renderRecommendBody() { var savedFocus = bookmark(content), heading = document.getElementById("recommend-controls"); if (!heading) return; heading.innerHTML = renderCategoryControls(); bindCategoryControls(); loadRecommendPlaylists(); var section = document.querySelector(".recommend-heading"); if (section) section.textContent = "热门歌单 · " + state.activeCat; restoreBookmark(content, savedFocus); }
-  function renderRecommend() { var request = (state.recommendRequest || 0) + 1; state.recommendRequest = request; renderState("正在加载推荐内容…"); api("/api/netease/catalogue", "GET", null, function (catalogErr, catalogue) { if (state.page !== "recommend" || state.detailReturn || request !== state.recommendRequest) return; state.catalogue = catalogueGroups(catalogue); content.innerHTML = pageTitle("今日推荐", "") + '<div id="recommend-controls">' + renderCategoryControls() + '</div><div class="section-heading"><h2 class="recommend-heading">热门歌单 · ' + esc(state.activeCat) + '</h2></div><div id="recommend-playlists" class="playlist-grid"><div class="state">正在加载歌单…</div></div>'; bindCategoryControls(); loadRecommendPlaylists(); if (catalogErr) { var label = document.getElementById("connection-label"); if (label) label.textContent = "部分推荐暂不可用"; } }); }
+  function renderRecommend(retry) {
+    var request = (state.recommendRequest || 0) + 1;
+    state.recommendRequest = request;
+    if (retry) retryBusy(retry); else renderState("正在加载推荐内容…");
+    api("/api/netease/catalogue", "GET", null, function (catalogErr, catalogue) {
+      var ownsFocus = retry && document.activeElement === retry, button;
+      if (state.page !== "recommend" || state.detailReturn || request !== state.recommendRequest) return;
+      if (retry && !ownsFocus) {
+        // A user may have moved into the song list or another focus layer.
+        // Update the classification controls without detaching an existing card.
+        var oldCat = state.activeCat, savedFocus = bookmark(content), controls = document.getElementById("recommend-controls"), active = document.activeElement;
+        if (catalogErr) { retry.removeAttribute("aria-disabled"); retry.textContent = "重试"; return; }
+        state.catalogue = catalogueGroups(catalogue);
+        if (controls) { controls.innerHTML = renderCategoryControls(); bindCategoryControls(); }
+        if (retry.parentNode && retry.parentNode.parentNode) retry.parentNode.parentNode.removeChild(retry.parentNode);
+        if (state.activeCat !== oldCat) {
+          var heading = content.querySelector(".recommend-heading");
+          if (heading) heading.textContent = "热门歌单 · " + state.activeCat;
+          loadRecommendPlaylists();
+          if (focusRoot() === document && !document.body.contains(active)) focusTarget(content.querySelector(".subcat-tab.is-active") || activeNav());
+          else restoreBookmark(content, savedFocus);
+        } else restoreBookmark(content, savedFocus);
+        return;
+      }
+      state.catalogue = catalogueGroups(catalogue);
+      content.innerHTML = '<div id="recommend-controls">' + renderCategoryControls() + '</div>' + (catalogErr ? retryState("分类加载失败，已显示常用分类", "recommend-catalog-retry") : "") + '<div class="section-heading"><h2 class="recommend-heading">热门歌单 · ' + esc(state.activeCat) + '</h2></div><div id="recommend-playlists" class="playlist-grid"><div class="state">正在加载歌单…</div></div>';
+      button = document.getElementById("recommend-catalog-retry");
+      if (button) button.addEventListener("click", function () { if (button.getAttribute("aria-disabled") !== "true") renderRecommend(button); });
+      bindCategoryControls(); loadRecommendPlaylists();
+      if (ownsFocus && focusRoot() === document) focusTarget(button || content.querySelector(".category-tab.is-active") || activeNav());
+    });
+  }
 
   function bindSearchProviders() { each(content, "[data-provider]", function (button) { button.addEventListener("click", function () { var query; state.searchProvider = button.getAttribute("data-provider") || "wy"; each(content, "[data-provider]", function (item) { item.classList.toggle("is-active", item.getAttribute("data-provider") === state.searchProvider); item.setAttribute("aria-pressed", item.getAttribute("data-provider") === state.searchProvider ? "true" : "false"); }); query = (document.getElementById("search-input") || {}).value || ""; if (query) doSearch(query, false); }); }); }
   function loadSearchHistory() { var raw, parsed, clean = [], i, value; try { raw = window.localStorage.getItem("mingming.searchHistory"); parsed = raw ? JSON.parse(raw) : []; } catch (ignore) { parsed = []; } if (!Array.isArray(parsed)) parsed = []; for (i = 0; i < parsed.length && clean.length < 10; i++) { value = String(parsed[i] || "").replace(/^\s+|\s+$/g, ""); if (value && clean.indexOf(value) < 0) clean.push(value); } state.searchHistory = clean; }
@@ -555,27 +616,97 @@
   function searchItems(data) { var items = data && (data.data || data.items || data.result || data.songs) || []; if (items && items.songs) items = items.songs; return Array.isArray(items) ? items : []; }
   function searchMoreFlag(data, items) { var payload = data && data.data && !Array.isArray(data.data) ? data.data : data; if (payload && typeof payload.more === "boolean") return payload.more; if (payload && typeof payload.hasMore === "boolean") return payload.hasMore; return items.length >= state.searchPageSize; }
   function mergeSearchItems(items, append) { var result = append ? state.songs.slice(0) : [], seen = {}, i, key; for (i = 0; i < result.length; i++) { key = String(result[i] && (result[i].id || result[i].songmid || result[i].hash || i)); seen[key] = true; } for (i = 0; i < items.length; i++) { key = String(items[i] && (items[i].id || items[i].songmid || items[i].hash || (result.length + i))); if (!seen[key]) { seen[key] = true; result.push(items[i]); } } return result; }
-  function renderSearchResults(box, message) { var savedFocus = bookmark(content), more = document.getElementById("search-more"), html = message ? '<div class="state error">' + esc(message) + '</div>' : (state.songs.length ? state.songs.map(track).join("") : '<div class="empty">没有找到相关歌曲</div>'); box.innerHTML = html; if (more) more.innerHTML = state.searchLoading ? "正在加载更多…" : (state.searchMore ? "继续下滚加载更多" : (state.songs.length ? "没有更多结果" : "")); bindSongActions(box); restoreBookmark(content, savedFocus); }
-  function bindSearchPagination() { if (content.getAttribute("data-search-scroll-bound")) return; content.setAttribute("data-search-scroll-bound", "true"); content.addEventListener("scroll", function () { if (state.page !== "search" || state.searchLoading || !state.searchMore || !state.searchQuery) return; if (content.scrollTop + content.clientHeight >= content.scrollHeight - 180) doSearch(state.searchQuery, true); }); }
-  function renderSearch() { content.scrollTop = 0; content.innerHTML = pageTitle("搜索音乐", "网易云 · QQ · 酷狗") + '<form class="search-bar" id="search-form"><input id="search-input" class="focusable" placeholder="搜索歌曲、歌手或专辑" autocomplete="off"><button class="primary focusable">搜索</button><button id="search-scan" class="scan-button focusable" type="button">' + scanIcon() + '<span>扫码搜索</span></button></form><div class="tabs"><button class="tab' + (state.searchProvider === "wy" ? ' is-active' : '') + ' focusable" data-provider="wy" aria-pressed="' + (state.searchProvider === "wy" ? 'true' : 'false') + '">网易云</button><button class="tab' + (state.searchProvider === "qq" ? ' is-active' : '') + ' focusable" data-provider="qq" aria-pressed="' + (state.searchProvider === "qq" ? 'true' : 'false') + '">QQ 音乐</button><button class="tab' + (state.searchProvider === "kg" ? ' is-active' : '') + ' focusable" data-provider="kg" aria-pressed="' + (state.searchProvider === "kg" ? 'true' : 'false') + '">酷狗音乐</button></div><section id="search-history" class="search-history" aria-label="搜索历史"></section><div id="search-results" class="track-list search-results"><div class="empty">输入关键词开始搜索</div></div><div id="search-more" class="search-more" aria-live="polite"></div>'; document.getElementById("search-scan").addEventListener("click", function () { openScan("search"); }); bindSearchProviders(); renderSearchHistory(); bindSearchPagination(); document.getElementById("search-form").addEventListener("submit", function (e) { e.preventDefault(); doSearch(document.getElementById("search-input").value, false); }); }
-  function doSearch(q, append) { var box, provider, page, request, query = String(q || "").replace(/^\s+|\s+$/g, ""); if (!query) return; box = document.getElementById("search-results"); provider = state.searchProvider || "wy"; if (!box || (append && state.searchLoading) || (append && (!state.searchMore || query !== state.searchQuery))) return; if (!append) { state.searchQuery = query; state.searchPage = 0; state.searchMore = true; state.songs = []; state.searchRequest += 1; rememberSearch(query); box.innerHTML = '<div class="state">正在搜索…</div>'; } page = append ? state.searchPage + 1 : 1; request = state.searchRequest; state.searchLoading = true; if (append) { var moreBox = document.getElementById("search-more"); if (moreBox) moreBox.textContent = "正在加载更多…"; } api("/api/music/search", "POST", "name=" + encodeURIComponent(query) + "&type=" + encodeURIComponent(provider) + "&page=" + page + "&limit=" + state.searchPageSize + "&format=1", function (err, data) { var items; if (request !== state.searchRequest || state.page !== "search") return; state.searchLoading = false; if (err) { state.searchMore = !!append; if (!append) renderSearchResults(box, err.message); else { var errorBox = document.getElementById("search-more"); if (errorBox) errorBox.textContent = "加载更多失败，请继续下滚重试"; } return; } items = searchItems(data); state.songs = mergeSearchItems(items, append); state.searchPage = page; state.searchMore = searchMoreFlag(data, items); renderSearchResults(box); }); }
+  function setSearchHistoryExpanded(expanded) {
+    var box = document.getElementById("search-history"), toggle = document.getElementById("search-history-toggle");
+    if (!box || !toggle) return;
+    box.hidden = !expanded; toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    toggle.textContent = expanded ? "收起历史" : "搜索历史";
+  }
+  function renderSearchResults(box, message, append, origin, previousCount) {
+    var savedFocus = bookmark(content), more = document.getElementById("search-more"), history = document.getElementById("search-history"), toggle = document.getElementById("search-history-toggle"), active = document.activeElement, retry = active && (active.id === "search-retry" || active.id === "search-more-retry"), historyOrigin = origin && active === origin && history && history.contains(origin), button, target;
+    box.innerHTML = message ? retryState(message, "search-retry") : (state.songs.length ? state.songs.map(track).join("") : '<div class="empty">没有找到相关歌曲</div>');
+    if (more) more.innerHTML = state.searchLoading ? "正在加载更多…" : (state.searchMore ? "继续下滚加载更多" : (state.songs.length ? "没有更多结果" : ""));
+    button = document.getElementById("search-retry");
+    if (button) button.addEventListener("click", function () { if (button.getAttribute("aria-disabled") !== "true") doSearch(state.searchQuery, false, button); });
+    bindSongActions(box);
+    if (!message && state.songs.length) {
+      toggle.hidden = false;
+      if (!append && state.historyManualRequest !== state.searchRequest && (!history.contains(active) || historyOrigin)) setSearchHistoryExpanded(false);
+    } else if (!append && !state.songs.length) { setSearchHistoryExpanded(true); }
+    if (focusRoot() === document && (retry || historyOrigin && !message && state.songs.length)) {
+      target = button || box.querySelectorAll(".track-row")[append ? previousCount : 0] || box.querySelector(".track-row") || document.getElementById("search-input");
+      focusTarget(target);
+    } else restoreBookmark(content, savedFocus);
+  }
+  function bindSearchPagination() {
+    if (content.getAttribute("data-search-scroll-bound")) return;
+    content.setAttribute("data-search-scroll-bound", "true");
+    content.addEventListener("scroll", function () { if (state.page !== "search" || state.searchLoading || state.searchAppendError || !state.searchMore || !state.searchQuery) return; if (content.scrollTop + content.clientHeight >= content.scrollHeight - 180) doSearch(state.searchQuery, true); });
+  }
+  function renderSearch() {
+    content.scrollTop = 0; state.searchAppendError = false; state.historyManualRequest = null;
+    content.innerHTML = pageTitle("搜索音乐", "") + '<form class="search-bar" id="search-form"><input id="search-input" class="focusable" placeholder="搜索歌曲、歌手或专辑" autocomplete="off"><button class="primary focusable">搜索</button><button id="search-scan" class="scan-button focusable" type="button">' + scanIcon() + '<span>扫码搜索</span></button></form><div class="tabs search-providers"><button class="tab' + (state.searchProvider === "wy" ? ' is-active' : '') + ' focusable" data-provider="wy" aria-pressed="' + (state.searchProvider === "wy" ? 'true' : 'false') + '">网易云</button><button class="tab' + (state.searchProvider === "qq" ? ' is-active' : '') + ' focusable" data-provider="qq" aria-pressed="' + (state.searchProvider === "qq" ? 'true' : 'false') + '">QQ 音乐</button><button class="tab' + (state.searchProvider === "kg" ? ' is-active' : '') + ' focusable" data-provider="kg" aria-pressed="' + (state.searchProvider === "kg" ? 'true' : 'false') + '">酷狗音乐</button><button id="search-history-toggle" class="tab focusable" type="button" aria-controls="search-history" aria-expanded="true" hidden>搜索历史</button></div><section id="search-history" class="search-history" aria-label="搜索历史"></section><div id="search-results" class="track-list search-results"><div class="empty">输入关键词开始搜索</div></div><div id="search-more" class="search-more" aria-live="polite"></div>';
+    document.getElementById("search-scan").addEventListener("click", function () { openScan("search"); });
+    document.getElementById("search-history-toggle").addEventListener("click", function () { state.historyManualRequest = state.searchRequest; setSearchHistoryExpanded(document.getElementById("search-history").hidden); });
+    bindSearchProviders(); renderSearchHistory(); bindSearchPagination();
+    document.getElementById("search-form").addEventListener("submit", function (e) { e.preventDefault(); doSearch(document.getElementById("search-input").value, false); });
+  }
+  function doSearch(q, append, retry) {
+    var box, provider, page, request, origin = document.activeElement, previousCount = state.songs.length, query = String(q || "").replace(/^\s+|\s+$/g, "");
+    if (!query) return;
+    box = document.getElementById("search-results"); provider = state.searchProvider || "wy";
+    if (!box || (append && state.searchLoading) || (append && (!state.searchMore || query !== state.searchQuery))) return;
+    state.searchAppendError = false;
+    if (!append) {
+      state.searchQuery = query; state.searchPage = 0; state.searchMore = true; state.songs = []; state.searchRequest += 1;
+      // Rebuilding history destroys the clicked chip; retain its logical key.
+      var historyKey = origin && origin.getAttribute && origin.getAttribute("data-search-history");
+      rememberSearch(query);
+      if (historyKey) origin = document.activeElement;
+      if (retry) retryBusy(retry); else box.innerHTML = '<div class="state">正在搜索…</div>';
+    }
+    page = append ? state.searchPage + 1 : 1; request = state.searchRequest; state.searchLoading = true;
+    if (append) { var moreBox = document.getElementById("search-more"); if (retry) retryBusy(retry); else if (moreBox) moreBox.textContent = "正在加载更多…"; }
+    api("/api/music/search", "POST", "name=" + encodeURIComponent(query) + "&type=" + encodeURIComponent(provider) + "&page=" + page + "&limit=" + state.searchPageSize + "&format=1", function (err, data) {
+      var items, errorBox, retryButton, ownsFocus;
+      if (request !== state.searchRequest || state.page !== "search" || box !== document.getElementById("search-results")) return;
+      state.searchLoading = false;
+      if (err) {
+        state.searchMore = !!append;
+        if (!append) renderSearchResults(box, err.message, false, origin, previousCount);
+        else {
+          state.searchAppendError = true; errorBox = document.getElementById("search-more"); ownsFocus = retry && document.activeElement === retry;
+          if (errorBox) {
+            errorBox.innerHTML = retryState("加载更多失败", "search-more-retry");
+            retryButton = document.getElementById("search-more-retry");
+            retryButton.addEventListener("click", function () { if (retryButton.getAttribute("aria-disabled") !== "true") doSearch(query, true, retryButton); });
+            if (ownsFocus && focusRoot() === document) focusTarget(retryButton);
+          }
+        }
+        return;
+      }
+      items = searchItems(data); state.songs = mergeSearchItems(items, append); state.searchPage = page; state.searchMore = searchMoreFlag(data, items);
+      renderSearchResults(box, null, append, origin, previousCount);
+    });
+  }
+
   function extractTracks(data) { var payload = data && data.data || data || {}; if (payload.playlist && payload.playlist.tracks) return payload.playlist.tracks; if (payload.tracks) return payload.tracks; return []; }
   function loadPlaylistDetail(id, name, backPage) {
     var origin = document.activeElement, request = {page: backPage || "recommend", id: id, attempt: 0}; state.detailReturn = request; focusMemory.content[state.page] = null; content.scrollTop = 0;
     content.innerHTML = pageTitle(name || "歌单", "歌曲列表") + '<div id="playlist-detail-body" class="track-list"><div class="state">正在加载歌曲…</div></div>';
-    function fetch(attempt) {
+    function fetch(attempt, retry) {
       var box = document.getElementById("playlist-detail-body");
       if (!box || state.detailReturn !== request) return;
       request.attempt = attempt;
-      box.innerHTML = '<div class="state">' + (attempt ? '正在重试加载歌曲…' : '正在加载歌曲…') + '</div>';
+      if (retry) retryBusy(retry); else box.innerHTML = '<div class="state">' + (attempt ? '正在重试加载歌曲…' : '正在加载歌曲…') + '</div>';
       api("/api/music/list", "POST", "id=" + encodeURIComponent(id) + "&type=wy", function (err, data) {
-        var first;
+        var first, ownsFocus = focusRoot() === document && (document.activeElement === document.body || document.activeElement === origin || retry && document.activeElement === retry);
         if (state.detailReturn !== request || request.attempt !== attempt) return;
-        if (err && attempt === 0) { fetch(1); return; }
+        if (err && attempt === 0) { fetch(1, retry); return; }
         box = document.getElementById("playlist-detail-body"); if (!box) return;
-        state.songs = extractTracks(data); box.innerHTML = err ? '<div class="state error">' + esc(err.message) + '<button id="playlist-detail-retry" class="link-button focusable" type="button">重试</button></div>' : (state.songs.length ? state.songs.map(track).join("") : '<div class="empty">暂无歌曲</div>'); bindSongActions(box);
-        if (err) { document.getElementById("playlist-detail-retry").addEventListener("click", function () { fetch(0); }); return; }
-        first = box.querySelector(".track-row"); if (first && focusRoot() === document && (document.activeElement === document.body || document.activeElement === origin)) focusTarget(first);
+        state.songs = extractTracks(data); box.innerHTML = err ? retryState(err.message, "playlist-detail-retry") : (state.songs.length ? state.songs.map(track).join("") : '<div class="empty">暂无歌曲</div>'); bindSongActions(box);
+        if (err) { var button = document.getElementById("playlist-detail-retry"); button.addEventListener("click", function () { if (button.getAttribute("aria-disabled") !== "true") fetch(0, button); }); if (ownsFocus) focusTarget(button); return; }
+        first = box.querySelector(".track-row"); if (ownsFocus) focusTarget(first || activeNav());
       });
     }
     fetch(0);
@@ -736,22 +867,10 @@
   function renderPlaylists() { content.innerHTML = pageTitle("排行榜", "官方榜单") + '<div id="playlist-body" class="playlist-grid"><div class="state">正在加载排行榜…</div></div>'; loadRanking(); }
   function renderInspiration() { content.innerHTML = pageTitle("灵感音乐", "来自音乐广场的声音") + '<div id="inspiration-body" class="card-grid"><div class="state">正在加载灵感音乐…</div></div>'; api("/api/aimusic/square?limit=50", "GET", null, function (err, data) { state.songs = data && (data.list || data.data || data.items || []) || []; var box = document.getElementById("inspiration-body"); box.innerHTML = err ? '<div class="state error">' + esc(err.message) + '</div>' : (state.songs.length ? state.songs.map(card).join("") : '<div class="empty">暂无灵感音乐</div>'); bindSongActions(box); }); }
   function queueTabs(active) { return '<div class="library-tabs"><button class="tab focusable' + (active === "queue" ? ' is-active' : '') + '" aria-pressed="' + (active === "queue" ? "true" : "false") + '" data-library-tab="queue">播放列表 <b>' + state.queue.length + '</b></button><button class="tab focusable' + (active === "recent" ? ' is-active' : '') + '" aria-pressed="' + (active === "recent" ? "true" : "false") + '" data-library-tab="recent">最近播放 <b>' + state.recent.length + '</b></button></div>'; }
-  function recentHero() { var song = state.current || state.recent[0], favorite = isFavorite(song); if (!song) return '<div class="recent-hero empty-recent"><span>还没有最近播放的歌曲</span></div>'; return '<div id="recent-current-track" class="recent-hero track-row focusable" role="button" tabindex="0" data-track-id="' + esc(song.id) + '" aria-label="播放 ' + esc(songName(song)) + '"><img data-current-cover src="' + esc(cover(song)) + '" alt=""><div class="recent-hero-info"><span class="eyebrow">最近在播放</span><strong>' + esc(songName(song)) + '</strong><span>' + esc(artist(song)) + '</span></div><div class="track-actions">' + queueTrackAction(song) + trackAction("favorite", "favorite", favorite ? "取消收藏" : "收藏歌曲", favorite) + '</div></div>'; }
   function bindLibraryTabs() { each(content, "[data-library-tab]", function (button) { button.addEventListener("click", function () { state.libraryView = button.getAttribute("data-library-tab") === "recent" ? "recent" : "queue"; if (state.libraryView === "recent") renderRecent(); else renderQueue(); }); }); }
-  function bindRecentHero() {
-    var hero = document.getElementById("recent-current-track"), song = state.current || state.recent[0];
-    if (!hero || !song) return;
-    hydrateCovers(hero, [song]); bindTrackRowFocus(hero);
-    hero.addEventListener("click", function (event) {
-      var currentSong = state.current || state.recent[0], button = parentMatch(event.target, "[data-action]", hero), action = button && button.getAttribute("data-action");
-      if (action === "queue") toggleQueue(currentSong);
-      else if (action === "favorite") toggleFavorite(currentSong);
-      else { state.playbackList = (state.libraryView === "recent" ? state.recent : state.queue).slice(0); state.playbackListSource = state.libraryView; if (!state.playbackList.length) { state.playbackList = state.recent.slice(0); state.playbackListSource = "recent"; } play(currentSong); }
-    });
-  }
-  function renderQueue() { var savedFocus = bookmark(content); state.page = "queue"; state.libraryView = "queue"; content.innerHTML = pageTitle("播放列表", state.queue.length + " 首歌曲") + queueTabs("queue") + recentHero() + (state.queue.length ? '<div class="track-list">' + state.queue.map(track).join("") + '</div>' : '<div class="empty">播放列表还是空的</div>'); bindLibraryTabs(); bindRecentHero(); bindSongActions(content, state.queue);  restoreBookmark(content, savedFocus); }
-  function renderRecent() { var savedFocus = bookmark(content); state.page = "queue"; state.libraryView = "recent"; content.innerHTML = pageTitle("最近播放", state.recent.length + " 首歌曲") + queueTabs("recent") + recentHero() + (state.recent.length ? '<div class="track-list">' + state.recent.map(track).join("") + '</div>' : '<div class="empty">还没有最近播放记录</div>'); bindLibraryTabs(); bindRecentHero(); bindSongActions(content, state.recent);  restoreBookmark(content, savedFocus); }
-  function renderFavorites() { var savedFocus = bookmark(content); content.innerHTML = pageTitle("我的收藏", state.favorites.length + " 首歌曲") + (state.favorites.length ? '<div class="track-list">' + state.favorites.map(track).join("") + '</div>' : '<div class="empty">' + (state.authenticated ? '暂无收藏，点击歌曲旁的爱心即可收藏' : '登录后收藏喜欢的音乐') + '</div>'); bindSongActions(content, state.favorites);  restoreBookmark(content, savedFocus); }
+  function renderQueue() { var savedFocus = bookmark(content); state.page = "queue"; state.libraryView = "queue"; content.innerHTML = queueTabs("queue") + (state.queue.length ? '<div class="track-list">' + state.queue.map(track).join("") + '</div>' : '<div class="empty">播放列表还是空的</div>'); bindLibraryTabs(); bindSongActions(content, state.queue);  restoreBookmark(content, savedFocus); }
+  function renderRecent() { var savedFocus = bookmark(content); state.page = "queue"; state.libraryView = "recent"; content.innerHTML = queueTabs("recent") + (state.recent.length ? '<div class="track-list">' + state.recent.map(track).join("") + '</div>' : '<div class="empty">还没有最近播放记录</div>'); bindLibraryTabs(); bindSongActions(content, state.recent);  restoreBookmark(content, savedFocus); }
+  function renderFavorites() { var savedFocus = bookmark(content); content.innerHTML = pageTitle("我的收藏", state.favorites.length + " 首歌曲") + (state.favorites.length ? '<div class="track-list">' + state.favorites.map(track).join("") + '</div>' : '<div class="empty">' + '暂无收藏，选中歌曲旁的爱心即可收藏' + '</div>'); bindSongActions(content, state.favorites);  restoreBookmark(content, savedFocus); }
   function readPreference(key, fallback) {
     try {
       if (window.MingmingTVPreferences && window.MingmingTVPreferences.get) {
@@ -1167,12 +1286,23 @@
   }
   function setPlaybackButtonState(playing) { setControlIcon("play", playing ? "pause" : "play", playing ? "暂停" : "播放"); setControlIcon("overlay-play", playing ? "pause" : "play", playing ? "暂停" : "播放"); }
   function renderPlayMode() { var info = playModeInfo(), mode = document.getElementById("play-mode"), repeat = document.getElementById("player-repeat"); if (mode && mode.getAttribute("data-play-mode") !== state.playMode) { mode.innerHTML = modeIcon(state.playMode); mode.title = "切换播放顺序：" + info.label; mode.setAttribute("aria-label", "播放顺序：" + info.label); mode.setAttribute("data-play-mode", state.playMode); } if (repeat && repeat.getAttribute("data-play-mode") !== state.playMode) { repeat.innerHTML = modeIcon(state.playMode); repeat.title = "播放顺序：" + info.label; repeat.setAttribute("aria-label", "切换播放顺序，当前为" + info.label); repeat.classList.toggle("is-on", state.playMode !== "list"); repeat.setAttribute("data-play-mode", state.playMode); } }
+  function layoutOverlaySongTitle() {
+    var overlay = document.getElementById("player-overlay"), title = document.getElementById("overlay-title"), panel, line, overflow;
+    if (!overlay || overlay.hidden || !title) return;
+    panel = title.parentNode.parentNode; line = parseFloat(window.getComputedStyle(title).lineHeight) || 40;
+    panel.classList.toggle("song-title-wrapped", title.scrollHeight > line + 1);
+    overflow = title.scrollHeight > title.clientHeight + 1;
+    title.classList.toggle("focusable", overflow); title.classList.toggle("title-scrollable", overflow);
+    document.getElementById("overlay-title-scroll-hint").hidden = !overflow;
+    if (overflow) { title.tabIndex = 0; title.setAttribute("aria-label", "完整歌名，可上下滚动：" + title.textContent); }
+    else { title.removeAttribute("tabindex"); title.removeAttribute("aria-label"); if (document.activeElement === title) focusTarget(document.getElementById("overlay-favorite")); }
+  }
   function renderPlayerOverlay() {
     var overlay = document.getElementById("player-overlay"), song = state.current, title = document.getElementById("overlay-title"), metadata = document.getElementById("overlay-track-meta"), coverNode = document.getElementById("overlay-cover"), coverUrl, lyrics = document.getElementById("overlay-lyrics"), comments = document.getElementById("overlay-comments"), status = document.getElementById("lyric-status"), lyricScroll = lyrics ? lyrics.scrollTop : 0;
     if (!overlay) return;
-    if (song) { title.textContent = songName(song); title.title = songName(song); coverUrl = fullscreenCover(song); if (coverNode.getAttribute("src") !== coverUrl) coverNode.src = coverUrl; }
+    if (song) { if (title.textContent !== songName(song)) { title.textContent = songName(song); title.scrollTop = 0; } title.title = songName(song); coverUrl = fullscreenCover(song); if (coverNode.getAttribute("src") !== coverUrl) coverNode.src = coverUrl; }
     metadata.textContent = song ? artist(song) + " · " + album(song) : ""; metadata.title = metadata.textContent; metadata.hidden = !song;
-    renderOverlayFavorite(); renderCommentsVisibility();
+    layoutOverlaySongTitle(); renderOverlayFavorite(); renderCommentsVisibility();
     renderOverlayLyrics(); if (!overlayLyricView.four) lyrics.scrollTop = lyricScroll; renderOverlayComments(comments, song);
     if (state.playbackStatus === "failed") {
       status.textContent = playbackErrorText();

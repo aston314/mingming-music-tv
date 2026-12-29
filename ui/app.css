@@ -708,3 +708,31 @@ body{width:100%;height:100%;margin:0;overflow:hidden;background:#101713}
 .legacy-layout .playlist-grid,.legacy-layout .card-grid,.legacy-layout .album-grid{gap:0;align-items:flex-start}
 .legacy-layout .playlist-grid>.playlist-card,.legacy-layout .card-grid>.music-card,.legacy-layout .album-grid>.album-card{flex:0 0 calc(20% - 16px);width:calc(20% - 16px);min-width:178px}
 .legacy-layout .playlist-grid>.state,.legacy-layout .playlist-grid>.empty,.legacy-layout .card-grid>.state,.legacy-layout .card-grid>.empty,.legacy-layout .album-grid>.state,.legacy-layout .album-grid>.empty{flex:1 1 100%;margin:8px}
+
+/* Content states use the canvas itself, not oversized dashed placeholder cards. */
+.empty{border:0;background:transparent;min-height:160px;color:#acbeb0}
+.retry-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;min-height:142px;text-align:center}
+.retry-button{min-height:44px;padding:8px 20px;border:2px solid transparent;border-radius:9px;background:#29412d;color:#c7f38d;font-size:19px;line-height:1.4}
+.retry-button:focus{outline:none;border-color:#fff;box-shadow:none}
+.retry-button[aria-disabled="true"]{color:#b8c9ba}
+.legacy-layout .retry-state>*+*{margin-top:14px}
+#recommend-controls+.section-heading{margin-top:22px}
+.library-tabs{margin:0 0 16px}
+.search-providers #search-history-toggle{margin-left:auto}
+#search-history[hidden],#search-history-toggle[hidden]{display:none!important}
+.search-more .retry-state{min-height:100px;padding:8px}
+/* Keep the album artwork square and move spare space to a naturally wrapped song title.
+   Exceptionally long titles are a focusable scroll region; the controls/lyrics stay put. */
+.overlay-song-heading strong{font-size:30px;line-height:1.3;white-space:normal;word-wrap:break-word;overflow-wrap:break-word;text-overflow:clip;max-height:117px;overflow-y:auto;overflow-x:hidden;padding:0 4px}
+.overlay-song-heading strong:not(.title-scrollable){overflow:hidden}
+.overlay-song-heading strong.title-scrollable{scrollbar-width:thin;scrollbar-color:#9bc878 transparent;border-radius:6px}
+.overlay-song-heading strong.title-scrollable::-webkit-scrollbar{width:4px}
+.overlay-song-heading strong.title-scrollable::-webkit-scrollbar-thumb{background:#9bc878;border-radius:2px}
+.overlay-song-heading strong:focus{outline:none;box-shadow:inset 0 0 0 2px #fff}
+.player-art-panel.song-title-wrapped>img{width:260px;height:260px;max-width:100%;flex-shrink:0}
+
+.catalog-retry-state{flex-direction:row;min-height:0;padding:6px 0;gap:14px}
+.legacy-layout .catalog-retry-state>*+*{margin-top:0;margin-left:14px}
+.overlay-song-heading{position:relative}
+#overlay-title-scroll-hint{position:absolute;left:4px;bottom:-19px;color:#acbeb0;font-size:13px;line-height:1.2;pointer-events:none}
+#overlay-title-scroll-hint[hidden]{display:none!important}

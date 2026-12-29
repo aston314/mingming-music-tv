@@ -102,7 +102,8 @@ module.exports = async function android6Player({browser, url, screenshotsDir}) {
           gridDisplay: getComputedStyle(document.querySelector('.playlist-grid')).display,
           playlistColumns: Math.abs(first.top - second.top) < 1 && second.left > first.right,
           categoryGap: categoryGap,
-          selectedCategory: getComputedStyle(document.querySelector('.category-tab.is-active')).backgroundColor,
+          selectedCategory: getComputedStyle(document.querySelector('.category-tab.is-active'), ':after').backgroundColor,
+          selectedCategoryBackground: getComputedStyle(document.querySelector('.category-tab.is-active')).backgroundColor,
           brandGap: (name.left - logo.right) / (window.__tvScale || 1),
           focus: {outline: focusStyle.outlineStyle, radius: focusStyle.borderRadius, shadow: focusStyle.boxShadow},
           barFits: barItems[barItems.length - 1].right <= bar.right + 1 && barItems.every((item, index) => !index || item.left >= barItems[index - 1].right),
@@ -127,7 +128,8 @@ module.exports = async function android6Player({browser, url, screenshotsDir}) {
       assert.equal(shellLayout.gridDisplay, 'flex', 'playlist grid falls back to a flex row');
       assert.equal(shellLayout.playlistColumns, true, 'popular playlists use multiple columns');
       assert.ok(shellLayout.categoryGap >= 4, 'category filters have visible horizontal spacing');
-      assert.equal(shellLayout.selectedCategory, 'rgb(199, 243, 141)', 'selected filters retain their theme color without CSS variables');
+      assert.equal(shellLayout.selectedCategory, 'rgb(199, 243, 141)', 'selected category underline retains its theme color without CSS variables');
+      assert.equal(shellLayout.selectedCategoryBackground, 'rgba(0, 0, 0, 0)', 'selected primary navigation has no filled chip');
       assert.ok(Math.abs(shellLayout.brandGap - 18) < 1, 'logo and app name keep an exact, engine-independent spacing');
       assert.equal(shellLayout.focus.outline, 'none', 'legacy focus avoids square outlines');
       assert.match(shellLayout.focus.shadow, /199, 243, 141/, 'legacy focus uses the rounded shadow ring');

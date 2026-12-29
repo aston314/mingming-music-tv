@@ -63,7 +63,7 @@ module.exports = async function fourLineLyrics({browser, url, screenshotsDir}) {
       assert.equal(await page.locator('#overlay-cover').getAttribute('src'), 'https://p3.music.126.net/test-cover.jpg?keep=1&param=400y400#cover', 'fullscreen CDN artwork requests its display size and retains other parameters');
       assert.equal(await page.locator('#player-cover').getAttribute('src'), 'https://p3.music.126.net/test-cover.jpg?keep=1&param=160y160#cover', 'footer artwork requests a thumbnail without mutating song data');
       assert.equal(await page.locator('.player-overlay-head').innerText(), '测试歌手 · 测试专辑');
-      assert.equal(await page.locator('.overlay-song-heading span').count(), 0, 'song title row only contains the title and favorite');
+      assert.equal(await page.locator('.overlay-song-heading span:not([hidden])').count(), 0, 'ordinary title has no redundant visible text or scroll hint');
       releaseLyrics();
       await page.waitForSelector('#overlay-lyrics .has-word-timing.active');
       assert.equal(await page.locator('#overlay-lyrics .lyric-loading').count(), 0);
@@ -142,19 +142,19 @@ module.exports = async function fourLineLyrics({browser, url, screenshotsDir}) {
       assert.equal(await page.locator('#overlay-lyrics .four-lyric-track').count(), 0);
       assert.equal(await page.locator('#overlay-lyrics .state').textContent(), '暂无歌词');
 
-      await page.evaluate(() => {window.mockPlayback.snapshot.track = {...window.mockPlayback.snapshot.track, id: 'long-title', name: '这是一个特别长的歌名需要省略但不能挤掉收藏按钮', ar: [{name: '很长的第一位歌手'}, {name: '很长的第二位歌手'}], al: {name: '非常长的音乐专辑名称'}};});
+      await page.evaluate(() => {window.mockPlayback.snapshot.track = {...window.mockPlayback.snapshot.track, id: 'long-title', name: '这是一个特别长的歌名需要完整换行而且不能挤掉收藏按钮', ar: [{name: '很长的第一位歌手'}, {name: '很长的第二位歌手'}], al: {name: '非常长的音乐专辑名称'}};});
       await page.waitForFunction(() => document.getElementById('overlay-title').textContent.startsWith('这是一个特别长的歌名'));
       const layout = await page.locator('.overlay-song-heading').evaluate(heading => {
         const title = heading.querySelector('strong'), meta = document.getElementById('overlay-track-meta'), favorite = heading.querySelector('button');
         const h = heading.getBoundingClientRect(), t = title.getBoundingClientRect(), m = meta.getBoundingClientRect(), f = favorite.getBoundingClientRect();
         const head = meta.parentNode.parentNode.getBoundingClientRect();
-        return {titleOverflow: title.scrollWidth > title.clientWidth, singleLine: getComputedStyle(title).whiteSpace === 'nowrap' && getComputedStyle(meta).whiteSpace === 'nowrap',
+        return {titleOverflow: title.scrollWidth > title.clientWidth, wrapped: getComputedStyle(title).whiteSpace === 'normal' && getComputedStyle(meta).whiteSpace === 'nowrap', titleHeight: title.clientHeight, lineHeight: parseFloat(getComputedStyle(title).lineHeight), titleFullyRead: title.scrollHeight <= title.clientHeight || title.classList.contains('title-scrollable'),
           titleSize: parseFloat(getComputedStyle(title).fontSize), metadataSize: parseFloat(getComputedStyle(meta).fontSize), headerVisible: m.right <= head.right + 1,
           separated: f.left >= t.right && m.bottom <= h.top, favoriteVisible: f.right <= h.right + 1, height: h.height, buttonHeight: f.height};
       });
-      assert.ok(layout.titleOverflow && layout.singleLine, 'long title uses a single-line ellipsis');
+      assert.ok(!layout.titleOverflow && layout.wrapped && layout.titleHeight > layout.lineHeight && layout.titleFullyRead, 'long song title wraps fully or is scrollable');
       assert.ok(layout.metadataSize < layout.titleSize && layout.headerVisible, 'small metadata stays in the fullscreen header');
-      assert.ok(layout.separated && layout.favoriteVisible && layout.height === layout.buttonHeight, 'heading stays compact and favorite remains visible');
+      assert.ok(layout.separated && layout.favoriteVisible && layout.height >= layout.buttonHeight, 'heading wraps and favorite remains visible');
       if (screenshotsDir) await page.locator('.overlay-song-heading').screenshot({path: path.join(screenshotsDir, `fullscreen-long-title-${size.width}.png`)});
       await page.evaluate(() => {window.mockPlayback.snapshot.track = {...window.mockPlayback.snapshot.track, id: 'long-meta', ar: [{name: '很长的歌手名称'.repeat(20)}], al: {name: '很长的专辑名称'.repeat(20)}};});
       await page.waitForFunction(() => document.getElementById('overlay-track-meta').textContent.length > 200);
