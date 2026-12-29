@@ -39,6 +39,22 @@ async function run(browser, size, mode, legacy, screenshotsDir) {
  await page.goto('http://music-fixture.test/');
  await page.waitForSelector('.playlist-card:nth-child(15)');
  if(legacy) await page.evaluate(()=>document.documentElement.classList.add('legacy-layout'));
+ // The entire rail must stay still on standard TV canvases: not just the
+ // focused item but all icon coordinates and the brand. Test the actual
+ // D-pad route to Settings and the footer, then back up.
+ const railGeometry=()=>page.evaluate(()=>{const r=document.querySelector('.sidebar');return {scroll:r.scrollTop,max:r.scrollHeight-r.clientHeight,innerScroll:r.querySelector('.sidebar-nav').scrollTop,innerMax:r.querySelector('.sidebar-nav').scrollHeight-r.querySelector('.sidebar-nav').clientHeight,brand:document.querySelector('.sidebar-brand').getBoundingClientRect().top,icons:Array.from(r.querySelectorAll('.nav-icon'),x=>x.getBoundingClientRect().top),focus:document.activeElement.getAttribute('data-page')};});
+ for(const large of [false,true]){
+  await page.evaluate(large=>document.getElementById('app').classList.toggle('text-scale-large',large),large);
+  await page.locator('#nav-recommend').focus();
+  const initial=await railGeometry();assert(initial.max<=1&&initial.scroll===0&&initial.innerMax<=1&&initial.innerScroll===0,'rail fits without scroll '+JSON.stringify({size,mode,legacy,large,initial}));
+  for(let i=0;i<7;i++)await page.keyboard.press('ArrowDown');
+  const bottom=await railGeometry();assert.equal(bottom.focus,'settings');assert.equal(bottom.scroll,0);assert.equal(bottom.innerScroll,0);assert.equal(bottom.brand,initial.brand);assert.deepEqual(bottom.icons,initial.icons);
+  await page.keyboard.press('ArrowDown');assert.equal(await page.evaluate(()=>document.activeElement.id),'now-playing');
+  await page.keyboard.press('ArrowUp');assert.equal((await railGeometry()).scroll,0);
+  await page.locator('#nav-settings').focus();for(let i=0;i<7;i++)await page.keyboard.press('ArrowUp');
+  const top=await railGeometry();assert.equal(top.focus,'recommend');assert.equal(top.scroll,0);assert.equal(top.innerScroll,0);assert.deepEqual(top.icons,initial.icons);
+ }
+ await page.evaluate(()=>document.getElementById('app').classList.remove('text-scale-large'));
  const m=await page.evaluate(()=>{const cards=[...document.querySelectorAll('.playlist-card')], r=cards[0].getBoundingClientRect(); const box=document.querySelector('.playlist-grid'); const c=cards[1].querySelector('strong'),s=cards[0].querySelector('strong');return {count:cards.filter(x=>Math.abs(x.getBoundingClientRect().top-r.top)<1).length,short:s.offsetHeight,long:c.offsetHeight,line:parseFloat(getComputedStyle(c).lineHeight),wrap:getComputedStyle(c).whiteSpace,full:c.scrollHeight===c.clientHeight,gridWidth:box.clientWidth,first:r.width,coverAligned:Math.abs(cards[0].querySelector('.playlist-cover').getBoundingClientRect().top-cards[1].querySelector('.playlist-cover').getBoundingClientRect().top)<1,legacy:document.documentElement.classList.contains('legacy-layout')};});
  assert.equal(m.count,5,JSON.stringify({size,mode,legacy,m})); assert.equal(m.wrap,'normal');assert(m.full&&m.long>2*m.line&&m.short<=m.line+1&&m.coverAligned,JSON.stringify(m));
  await page.locator('.category-tab').first().focus(); await page.keyboard.press('ArrowRight'); assert.equal(await page.locator('.category-tab:focus').getAttribute('data-category-index'),'1');

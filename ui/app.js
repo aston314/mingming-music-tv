@@ -352,8 +352,16 @@
     if (!target || target.nodeType !== 1 || target === document.body || target === document.documentElement || !document.body.contains(target)) return;
     if (target.classList.contains("nav-item")) {
       // Sidebar moves do not need content/player geometry or ancestor styles.
-      target.focus(); node = target.parentNode;
-      if (node.scrollHeight > node.clientHeight) scrollFocusIntoView(node, target, previous === target);
+      node = target.parentNode; var rail = document.querySelector(".sidebar"), scrollTop = node.scrollTop;
+      try { target.focus({preventScroll: true}); } catch (ignoreNavFocus) { target.focus(); }
+      // Only the inner list may reveal an item; never scroll the logo,
+      // footer Settings button or whole navigation rail.
+      if (rail && rail.scrollTop) rail.scrollTop = 0;
+      if (node.classList.contains("sidebar-nav")) {
+        if (node.scrollTop !== scrollTop) node.scrollTop = scrollTop;
+        if (node.scrollHeight > node.clientHeight + 1) scrollFocusIntoView(node, target, previous === target);
+        else if (node.scrollTop) node.scrollTop = 0;
+      }
       return;
     }
     row = parentMatch(target, ".track-row", document);

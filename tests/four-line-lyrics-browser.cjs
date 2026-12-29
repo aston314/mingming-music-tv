@@ -148,7 +148,7 @@ module.exports = async function fourLineLyrics({browser, url, screenshotsDir}) {
         const title = heading.querySelector('strong'), meta = document.getElementById('overlay-track-meta'), favorite = heading.querySelector('button');
         const h = heading.getBoundingClientRect(), t = title.getBoundingClientRect(), m = meta.getBoundingClientRect(), f = favorite.getBoundingClientRect();
         const head = meta.parentNode.parentNode.getBoundingClientRect();
-        return {titleOverflow: title.scrollWidth > title.clientWidth, wrapped: getComputedStyle(title).whiteSpace === 'normal' && getComputedStyle(meta).whiteSpace === 'nowrap', titleHeight: title.clientHeight, lineHeight: parseFloat(getComputedStyle(title).lineHeight), titleFullyRead: title.scrollHeight <= title.clientHeight || title.classList.contains('title-scrollable'),
+        return {titleOverflow: title.scrollWidth > title.clientWidth, wrapped: getComputedStyle(title).whiteSpace === 'normal' && getComputedStyle(meta).whiteSpace === 'normal', titleHeight: title.clientHeight, lineHeight: parseFloat(getComputedStyle(title).lineHeight), titleFullyRead: title.scrollHeight <= title.clientHeight || title.classList.contains('title-scrollable'),
           titleSize: parseFloat(getComputedStyle(title).fontSize), metadataSize: parseFloat(getComputedStyle(meta).fontSize), headerVisible: m.right <= head.right + 1,
           separated: f.left >= t.right && m.bottom <= h.top, favoriteVisible: f.right <= h.right + 1, height: h.height, buttonHeight: f.height};
       });
@@ -158,11 +158,20 @@ module.exports = async function fourLineLyrics({browser, url, screenshotsDir}) {
       if (screenshotsDir) await page.locator('.overlay-song-heading').screenshot({path: path.join(screenshotsDir, `fullscreen-long-title-${size.width}.png`)});
       await page.evaluate(() => {window.mockPlayback.snapshot.track = {...window.mockPlayback.snapshot.track, id: 'long-meta', ar: [{name: '很长的歌手名称'.repeat(20)}], al: {name: '很长的专辑名称'.repeat(20)}};});
       await page.waitForFunction(() => document.getElementById('overlay-track-meta').textContent.length > 200);
-      const headerFit = await page.locator('#overlay-track-meta').evaluate(node => {
-        const r = node.getBoundingClientRect(), head = node.parentNode.parentNode.getBoundingClientRect();
-        return node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis' && getComputedStyle(node).whiteSpace === 'nowrap' && r.right <= head.right + 1;
-      });
-      assert.equal(headerFit, true, 'very long artist/album names remain inside the header with an ellipsis');
+      async function checkHeaderFit() {
+        const headerFit = await page.locator('#overlay-track-meta').evaluate(node => {
+          const r = node.getBoundingClientRect(), head = node.parentNode.parentNode.getBoundingClientRect(), art = document.querySelector('.player-art-panel').getBoundingClientRect(), lyricsHeader = document.querySelector('.lyric-section .overlay-section-head').getBoundingClientRect(), style = getComputedStyle(node);
+          return node.scrollHeight > node.clientHeight && style.webkitLineClamp === '2' && style.whiteSpace === 'normal' && r.right <= head.right + 1 && r.right <= art.right + 1 && r.right < lyricsHeader.left && node.clientHeight <= parseFloat(style.lineHeight)*2+1 && node.title===node.textContent;
+        });
+        assert.equal(headerFit, true, 'very long artist/album names occupy at most two lines, never overlap lyrics, and preserve full metadata');
+      }
+      await checkHeaderFit(); await page.locator('#player-comments-toggle').click(); await checkHeaderFit();
+      await page.evaluate(() => { window.mockPlayback.snapshot.track = {...window.mockPlayback.snapshot.track,id:'moderate-meta',ar:[{name:'合成测试歌手'}],al:{name:'Evolution 合成音乐专辑长标题 95–02 新歌与精选'}}; });
+      await page.waitForFunction(()=>document.getElementById('overlay-track-meta').textContent.includes('Evolution'));
+      const moderate = await page.locator('#overlay-track-meta').evaluate(node=>({height:node.clientHeight,scroll:node.scrollHeight,line:parseFloat(getComputedStyle(node).lineHeight)}));
+      assert.ok(moderate.height>moderate.line && moderate.scroll<=moderate.height+1,'moderately long metadata wraps fully onto two lines');
+      if(screenshotsDir) await page.screenshot({path:path.join(screenshotsDir,'fixed-meta-'+size.width+'.png')});
+      await page.locator('#player-comments-toggle').click();
     } finally {releaseLyrics(); await context.close();}
   }
   console.log('Four-line lyrics: TV sizing, word timing, fit, pause, seek, edge slots, toggle focus and song changes passed');
