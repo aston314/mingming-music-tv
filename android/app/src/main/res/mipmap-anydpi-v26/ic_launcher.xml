@@ -1,0 +1,5 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The launcher owns the tile mask, not a pre-drawn ring. -->
+    <background android:drawable="@color/launcher_accent" />
+    <foreground android:drawable="@drawable/launcher_foreground" />
+</adaptive-icon>
