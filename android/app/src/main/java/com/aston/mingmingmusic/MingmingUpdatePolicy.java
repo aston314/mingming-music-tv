@@ -33,13 +33,6 @@ final class MingmingUpdatePolicy {
         return safe && foreground && !busy && available(installed, latest)
                 && (manual || (!failure && !due(now, lastSuccess) && latest > notified));
     }
-    static String[] sources(String origin) {
-        String[] result = new String[PROXIES.length + 1];
-        for (int i = 0; i < PROXIES.length; i++) result[i] = PROXIES[i] + origin;
-        result[PROXIES.length] = origin;
-        return result;
-    }
-
     static boolean trustedHop(URL url, String routeHost) {
         String host = url.getHost().toLowerCase(Locale.ROOT);
         if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null || url.getRef() != null
@@ -83,25 +76,5 @@ final class MingmingUpdatePolicy {
             throw new IOException("版本信息尚未刷新，请尝试下一条线路");
     }
 
-    interface Cancellation { void check() throws IOException; }
-    interface Route<T> { T attempt(String source, int index, int count) throws Exception; }
-
-    // One candidate at a time. Cancellation is checked even after a failed route,
-    // so aborting a potentially blocked connect/read cannot start another proxy.
-    static <T> T tryRoutes(String[] sources, Cancellation cancellation, Route<T> route) throws Exception {
-        Exception failure = null;
-        for (int index = 0; index < sources.length; index++) {
-            cancellation.check();
-            try {
-                T result = route.attempt(sources[index], index, sources.length);
-                cancellation.check();
-                return result;
-            } catch (Exception error) {
-                cancellation.check();
-                failure = error;
-            }
-        }
-        throw failure == null ? new IOException("更新服务不可用") : failure;
-    }
     private MingmingUpdatePolicy() {}
 }

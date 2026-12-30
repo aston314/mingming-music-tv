@@ -36,6 +36,28 @@ public class MingmingUpdateFilesTest {
             });
         } finally { part.delete(); }
     }
+    @Test public void realPackageProbeReadsAtMostPrefixAndRejectsHeaderOnlyWrongFormat() throws Exception {
+        byte[] apk = new byte[64*1024];
+        apk[0]='P'; apk[1]='K'; apk[2]=3; apk[3]=4;
+        ByteArrayInputStream input = new ByteArrayInputStream(apk);
+        MingmingUpdateFiles.readProbe(input,apk.length);
+        assertEquals(apk.length-MingmingUpdateRoutes.PROBE_BYTES,input.available());
+        for (byte[] bytes : new byte[][]{new byte[0],new byte[apk.length],new byte[]{'P','K',3,4}}) {
+            try { MingmingUpdateFiles.readProbe(new ByteArrayInputStream(bytes),apk.length); fail("probe invalid"); }
+            catch (IOException expected) {}
+        }
+    }
+
+    @Test public void slowTransferMonitorFailureDeletesPartial() throws Exception {
+        File part=File.createTempFile("update-test",".part");
+        String hash=MingmingUpdateFiles.hex(MessageDigest.getInstance("SHA-256").digest(DATA));
+        try {
+            assertBad(part,DATA.length,hash,new MingmingUpdateFiles.Monitor() {
+                public void check() {}
+                public void progress(long bytes) throws IOException { throw new IOException("slow route"); }
+            });
+        } finally { part.delete(); }
+    }
     private static void assertBad(File part,long length,String hash,MingmingUpdateFiles.Monitor monitor) throws Exception {
         try {
             MingmingUpdateFiles.copyChecked(new ByteArrayInputStream(DATA),part,length,hash,monitor);

@@ -11,7 +11,20 @@ import java.util.Locale;
 final class MingmingUpdateFiles {
     interface Monitor {
         void check() throws IOException;
-        void progress(long bytes);
+        void progress(long bytes) throws IOException;
+    }
+    static void readProbe(InputStream input, long bytes) throws IOException {
+        int expected = (int) Math.min(bytes, MingmingUpdateRoutes.PROBE_BYTES);
+        if (expected < 4) throw new IOException("安装包大小不匹配");
+        byte[] prefix = new byte[expected];
+        int total = 0;
+        while (total < expected) {
+            int count = input.read(prefix, total, expected - total);
+            if (count < 0) throw new IOException("更新线路未返回完整探测数据");
+            if (count > 0) total += count;
+        }
+        if (prefix[0] != 'P' || prefix[1] != 'K' || prefix[2] != 3 || prefix[3] != 4)
+            throw new IOException("更新线路没有返回安装包数据");
     }
     static void copyChecked(InputStream input, File partial, long bytes, String expectedHash, Monitor monitor) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");

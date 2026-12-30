@@ -3,12 +3,9 @@ package com.aston.mingmingmusic;
 import org.junit.Test;
 import java.io.IOException;
 import java.net.URL;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
 public class MingmingUpdatePolicyTest {
@@ -16,47 +13,6 @@ public class MingmingUpdatePolicyTest {
     private static final String DOWNLOAD = "https://github.com/aston314/mingming-music-tv/releases/download/v0.1.48/mingming-music-tv-0.1.48.apk";
     private static final String CERT = repeat('a'), HASH = repeat('b');
     private static String repeat(char value) { char[] chars = new char[64]; Arrays.fill(chars, value); return new String(chars); }
-
-    @Test public void fixedDistinctRoutesUseDirectLast() {
-        assertArrayEquals(new String[]{
-                "https://ghfast.top/" + ORIGIN, "https://gh-proxy.com/" + ORIGIN,
-                "https://v4.gh-proxy.org/" + ORIGIN, "https://gh-proxy.org/" + ORIGIN, ORIGIN
-        }, MingmingUpdatePolicy.sources(ORIGIN));
-    }
-
-    @Test public void failedRoutesContinueUntilMiddleProxyOrDirectSucceeds() throws Exception {
-        String[] routes = MingmingUpdatePolicy.sources(ORIGIN);
-        List<String> attempts = new ArrayList<>();
-        String result = MingmingUpdatePolicy.tryRoutes(routes, () -> {}, (source, index, count) -> {
-            attempts.add(source); if (index < 2) throw new IOException("bad"); return source;
-        });
-        assertEquals(routes[2], result);
-        assertEquals(Arrays.asList(routes).subList(0,3), attempts);
-        attempts.clear();
-        result = MingmingUpdatePolicy.tryRoutes(routes, () -> {}, (source, index, count) -> {
-            attempts.add(source); if (index < count - 1) throw new IOException("bad"); return source;
-        });
-        assertEquals(ORIGIN, result);
-        assertEquals(Arrays.asList(routes), attempts);
-    }
-
-    @Test public void finalFailureAfterDirectAndCancellationStopsWholeChain() throws Exception {
-        String[] routes = MingmingUpdatePolicy.sources(ORIGIN);
-        List<String> attempts = new ArrayList<>();
-        try {
-            MingmingUpdatePolicy.tryRoutes(routes, () -> {}, (source,index,count) -> { attempts.add(source); throw new IOException(source); });
-            fail("all routes failed");
-        } catch (IOException expected) { assertEquals(ORIGIN, expected.getMessage()); }
-        assertEquals(5, attempts.size());
-        attempts.clear();
-        AtomicBoolean canceled = new AtomicBoolean();
-        try {
-            MingmingUpdatePolicy.tryRoutes(routes, () -> { if (canceled.get()) throw new IOException("cancelled"); },
-                    (source,index,count) -> { attempts.add(source); canceled.set(true); throw new IOException("socket closed"); });
-            fail("expected cancel");
-        } catch (IOException expected) { assertEquals("cancelled", expected.getMessage()); }
-        assertEquals(1, attempts.size());
-    }
 
     @Test public void onlyHttpsGitHubReleaseAndCurrentProxyHopsAllowed() throws Exception {
         assertTrue(MingmingUpdatePolicy.trustedHop(new URL("https://ghfast.top/" + ORIGIN), "ghfast.top"));

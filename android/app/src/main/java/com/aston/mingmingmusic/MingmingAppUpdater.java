@@ -21,9 +21,10 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
@@ -50,7 +51,7 @@ final class MingmingAppUpdater {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicInteger generation = new AtomicInteger();
     private final File directory, apk;
-    private volatile HttpURLConnection connection;
+    private final MingmingUpdateTransport transport = new MingmingUpdateTransport("MingmingMusic/" + BuildConfig.VERSION_NAME);
     private volatile boolean destroyed;
     private volatile String snapshot = "{}";
     private boolean started, checking, downloading, safe, manualPrompt, promptPending, failure;
@@ -200,78 +201,88 @@ final class MingmingAppUpdater {
         });
     }
 
+    private String recentRoute(String kind) {
+        return MingmingUpdateRoutes.recent(preferences.getString("update_route_" + kind, ""),
+                preferences.getLong("update_route_time_" + kind, 0), System.currentTimeMillis());
+    }
+
+    private void rememberRoute(String kind, String origin, String source) {
+        preferences.edit().putString("update_route_" + kind, MingmingUpdateRoutes.prefix(origin, source))
+                .putLong("update_route_time_" + kind, System.currentTimeMillis()).apply();
+    }
+
     private Manifest fetchManifest(Manifest previous, int epoch) throws Exception {
         String endpoint = BuildConfig.UPDATE_ENDPOINT;
         if (endpoint == null || endpoint.isEmpty()) throw new IOException("未配置更新地址");
-        String address = endpoint + (endpoint.indexOf('?') >= 0 ? "&" : "?") + "check=" + System.currentTimeMillis();
-        return MingmingUpdatePolicy.tryRoutes(MingmingUpdatePolicy.sources(address), () -> ensureValid(epoch),
-                (source, index, count) -> {
-                    routeProgress(epoch, index, count, false);
-                    Manifest candidate = readManifest(source, epoch);
-                    if (previous != null) MingmingUpdatePolicy.rejectStale(previous.code, previous.name, previous.sha256,
-                            candidate.code, candidate.name, candidate.sha256);
-                    return candidate;
-                });
+        String origin = endpoint + (endpoint.indexOf('?') >= 0 ? "&" : "?") + "check=" + System.currentTimeMillis();
+        String recent = recentRoute("manifest");
+        MingmingUpdateTransport.Guard guard = () -> ensureValid(epoch);
+        MingmingUpdateTransport.Work<Manifest> read = attempt -> {
+            Manifest candidate = readManifest(attempt);
+            if (previous != null) MingmingUpdatePolicy.rejectStale(previous.code, previous.name, previous.sha256,
+                    candidate.code, candidate.name, candidate.sha256);
+            return candidate;
+        };
+        int tried = 0, total = MingmingUpdatePolicy.PROXIES.length + 1;
+        Exception failure = new IOException("暂时无法连接更新服务，请稍后重试");
+        for (List<String> batch : MingmingUpdateRoutes.batches(origin, recent)) {
+            ensureValid(epoch);
+            routeProgress(epoch, tried, total, false, origin.equals(batch.get(0)), batch.size() > 1);
+            tried += batch.size();
+            try {
+                List<MingmingUpdateTransport.Result<Manifest>> results;
+                if (batch.size() == 1)
+                    results = Collections.singletonList(transport.request(batch.get(0), guard, MingmingUpdateRoutes.MANIFEST_MS, read));
+                else results = transport.batch(batch, guard, MingmingUpdateRoutes.MANIFEST_MS, true, read);
+                if (!results.isEmpty()) {
+                    MingmingUpdateTransport.Result<Manifest> winner = results.get(0);
+                    ensureValid(epoch);
+                    rememberRoute("manifest", origin, winner.source);
+                    return winner.value;
+                }
+            } catch (Exception error) { ensureValid(epoch); failure = error; }
+        }
+        throw failure;
     }
 
-    private Manifest readManifest(String source, int epoch) throws Exception {
-        long deadline = SystemClock.elapsedRealtime() + 22000;
-        HttpURLConnection request = open(source, epoch, deadline, false);
-        try (InputStream stream = request.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+    private Manifest readManifest(MingmingUpdateTransport.Attempt attempt) throws Exception {
+        HttpURLConnection request = attempt.open();
+        try (InputStream stream = attempt.stream(request); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096]; int count;
             while ((count = stream.read(buffer)) != -1) {
-                ensureValid(epoch, deadline);
+                attempt.check();
                 if (output.size() + count > 65536) throw new IOException("版本信息过大");
                 output.write(buffer, 0, count);
             }
-            ensureValid(epoch, deadline);
+            attempt.check();
             return parseManifest(output.toString("UTF-8"));
-        } finally { closeConnection(request); }
+        }
     }
 
-    private HttpURLConnection open(String address, int epoch, long deadline, boolean large) throws Exception {
-        URL target = new URL(address);
-        String routeHost = target.getHost().toLowerCase(Locale.ROOT);
-        for (int hops = 0; hops < 6; hops++) {
-            ensureValid(epoch, deadline);
-            if (!MingmingUpdatePolicy.trustedHop(target, routeHost)) throw new IOException("不可信的更新连接地址");
-            HttpURLConnection request = (HttpURLConnection) target.openConnection();
-            connection = request;
-            boolean handoff = false;
-            try {
-                request.setConnectTimeout(large ? 8000 : 5000);
-                request.setReadTimeout(large ? 15000 : 8000);
-                request.setInstanceFollowRedirects(false); request.setUseCaches(false);
-                request.setRequestProperty("Cache-Control", "no-cache");
-                request.setRequestProperty("Accept-Encoding", "identity");
-                request.setRequestProperty("User-Agent", "MingmingMusic/" + BuildConfig.VERSION_NAME);
-                ensureValid(epoch, deadline);
-                int code = request.getResponseCode();
-                ensureValid(epoch, deadline);
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    String location = request.getHeaderField("Location");
-                    if (location == null || location.isEmpty()) throw new IOException("重定向缺少地址");
-                    target = new URL(target, location);
-                    continue;
-                }
-                if (code != 200) throw new IOException("更新服务返回 HTTP " + code);
-                handoff = true;
-                return request;
-            } finally { if (!handoff) closeConnection(request); }
+    private void checkPackageLength(HttpURLConnection request, long bytes) throws IOException {
+        String lengthText = request.getHeaderField("Content-Length");
+        if (lengthText != null && Long.parseLong(lengthText) != bytes) throw new IOException("安装包大小不匹配");
+    }
+
+    // Same GET as the full transfer; no HEAD success or header-only shortcut.
+    private boolean probePackage(MingmingUpdateTransport.Attempt attempt, Manifest target) throws Exception {
+        HttpURLConnection request = attempt.open();
+        checkPackageLength(request, target.bytes);
+        try (InputStream stream = attempt.stream(request)) {
+            try { MingmingUpdateFiles.readProbe(stream, target.bytes); }
+            finally { attempt.endProbeResponse(); }
         }
-        throw new IOException("更新重定向次数过多");
+        attempt.check();
+        return true;
     }
-    private void closeConnection(HttpURLConnection request) {
-        request.disconnect();
-        if (connection == request) connection = null;
-    }
-    private void routeProgress(int epoch, int index, int count, boolean large) {
+
+    private void routeProgress(int epoch, int index, int count, boolean large, boolean direct, boolean probe) {
         activity.runOnUiThread(() -> {
             if (!valid(epoch)) return;
-            routeIndex = index + 1; routeTotal = count;
+            routeIndex = Math.min(index + 1, count); routeTotal = count;
             String prefix = index == 0 ? "正在连接" : "当前线路失败，正在尝试";
-            String route = index == count - 1 ? "GitHub 直连" : "更新代理 " + (index + 1);
-            message = prefix + route + "（" + (index + 1) + "/" + count + "）";
+            String route = direct ? "GitHub 直连" : probe ? "可用更新代理" : "更新线路";
+            message = prefix + route + "（" + routeIndex + "/" + count + "）";
             if (large) {
                 downloaded = 0;
                 if (progress != null) progress.setIndeterminate(true);
@@ -363,30 +374,55 @@ final class MingmingAppUpdater {
                     if (target.sha256.equals(hash(apk, epoch))) {
                         verifyArchive(target, apk);
                         ensureValid(epoch);
-                        postCompleted(target, epoch, null);
+                        postCompleted(target, epoch, null, null);
                         posted = true; return;
                     }
                 } catch (Exception badCache) { ensureValid(epoch); }
             }
             ensureValid(epoch);
             if (apk.exists() && !apk.delete()) throw new IOException("无法清理旧安装包");
-            MingmingUpdatePolicy.tryRoutes(MingmingUpdatePolicy.sources(target.url), () -> ensureValid(epoch),
-                    (source, index, count) -> {
-                        routeProgress(epoch, index, count, true);
-                        if (partial.exists() && !partial.delete()) throw new IOException("无法清理未完成的安装包");
-                        try {
-                            downloadFrom(source, target, partial, epoch);
+            String recent = recentRoute("apk");
+            MingmingUpdateTransport.Guard guard = () -> ensureValid(epoch);
+            int tried = 0, total = MingmingUpdatePolicy.PROXIES.length + 1;
+            Exception failure = new IOException("下载暂时不可用");
+            for (List<String> batch : MingmingUpdateRoutes.batches(target.url, recent)) {
+                ensureValid(epoch);
+                List<String> sources = new ArrayList<>();
+                boolean direct = target.url.equals(batch.get(0));
+                if (batch.size() == 1 && (direct || (recent + target.url).equals(batch.get(0)))) {
+                    sources.add(batch.get(0));
+                } else {
+                    routeProgress(epoch, tried, total, true, false, true);
+                    try {
+                        for (MingmingUpdateTransport.Result<Boolean> result :
+                                transport.batch(batch, guard, MingmingUpdateRoutes.FIRST_BYTE_MS, false,
+                                        attempt -> probePackage(attempt, target))) sources.add(result.source);
+                    } catch (Exception error) { ensureValid(epoch); failure = error; }
+                }
+                int attemptIndex = tried;
+                tried += batch.size();
+                for (String source : sources) {
+                    ensureValid(epoch);
+                    routeProgress(epoch, attemptIndex++, total, true, direct, false);
+                    if (partial.exists() && !partial.delete()) throw new IOException("无法清理未完成的安装包");
+                    try {
+                        // Exactly one complete transfer at a time, always from byte zero.
+                        transport.request(source, guard, 10 * 60 * 1000, attempt -> {
+                            downloadFrom(attempt, target, partial, epoch);
                             ensureValid(epoch);
                             verifyArchive(target, partial);
                             ensureValid(epoch);
                             return Boolean.TRUE;
-                        } catch (Exception attempt) {
-                            partial.delete();
-                            throw attempt;
-                        }
-                    });
-            ensureValid(epoch);
-            postCompleted(target, epoch, partial); posted = true;
+                        });
+                        ensureValid(epoch);
+                        postCompleted(target, epoch, partial, source); posted = true;
+                        return;
+                    } catch (Exception error) {
+                        partial.delete(); ensureValid(epoch); failure = error;
+                    }
+                }
+            }
+            throw failure;
         } catch (Exception exception) {
             String text = friendly(exception);
             activity.runOnUiThread(() -> {
@@ -396,23 +432,23 @@ final class MingmingAppUpdater {
             });
         } finally { if (!posted || !partial.exists()) { partial.delete(); ACTIVE_PARTS.remove(partial); } }
     }
-    private void downloadFrom(String address, Manifest target, File partial, int epoch) throws Exception {
-        long deadline = SystemClock.elapsedRealtime() + 10L * 60 * 1000;
-        HttpURLConnection request = open(address, epoch, deadline, true);
-        try (InputStream input = request.getInputStream()) {
-            String lengthText = request.getHeaderField("Content-Length");
-            if (lengthText != null && Long.parseLong(lengthText) != target.bytes) throw new IOException("安装包大小不匹配");
+    private void downloadFrom(MingmingUpdateTransport.Attempt attempt, Manifest target, File partial, int epoch) throws Exception {
+        HttpURLConnection request = attempt.open();
+        try (InputStream input = attempt.stream(request)) {
+            checkPackageLength(request, target.bytes);
             MingmingUpdateFiles.copyChecked(input, partial, target.bytes, target.sha256, new MingmingUpdateFiles.Monitor() {
                 private long last;
-                public void check() throws IOException { ensureValid(epoch, deadline); }
-                public void progress(long bytes) {
+                private final MingmingUpdateRoutes.SpeedWindow speed = new MingmingUpdateRoutes.SpeedWindow();
+                public void check() throws IOException { attempt.check(); }
+                public void progress(long bytes) throws IOException {
                     long now = SystemClock.elapsedRealtime();
+                    speed.received(bytes, now);
                     if (now - last > 250) { updateProgress(bytes, target.bytes, epoch); last = now; }
                 }
             });
-        } finally { closeConnection(request); }
+        }
     }
-    private void postCompleted(Manifest target, int epoch, File partial) {
+    private void postCompleted(Manifest target, int epoch, File partial, String successfulRoute) {
         activity.runOnUiThread(() -> {
             if (!valid(epoch)) { if (partial != null) { partial.delete(); ACTIVE_PARTS.remove(partial); } return; }
             // Promotion happens on the same thread as cancellation; an obsolete
@@ -422,6 +458,7 @@ final class MingmingAppUpdater {
                 dismissDialog(); publish(); showFailure(message); return;
             }
             if (partial != null) ACTIVE_PARTS.remove(partial);
+            if (successfulRoute != null) rememberRoute("apk", target.url, successfulRoute);
             downloading = false; downloaded = target.bytes; routeIndex = routeTotal = 0; state = "ready";
             verifiedTarget = target; message = "安装包已验证，可以安装"; dismissDialog(); publish();
             if (host.foreground() && host.trusted()) launchInstaller(target);
@@ -486,7 +523,7 @@ final class MingmingAppUpdater {
     }
     private void cancelDownload() {
         if (!downloading) return;
-        generation.incrementAndGet(); HttpURLConnection active = connection; if (active != null) active.disconnect();
+        generation.incrementAndGet(); transport.cancel();
         downloading = false; downloaded = 0; routeIndex = routeTotal = 0; setKnownState(); message = "已取消下载";
         dismissDialog(); publish();
     }
@@ -500,10 +537,6 @@ final class MingmingAppUpdater {
     private boolean valid(int epoch) { return !destroyed && generation.get() == epoch; }
     private void ensureValid(int epoch) throws IOException {
         if (!valid(epoch) || Thread.currentThread().isInterrupted()) throw new IOException("更新操作已取消");
-    }
-    private void ensureValid(int epoch, long deadline) throws IOException {
-        ensureValid(epoch);
-        if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("更新连接超时，请稍后重试");
     }
     private String friendly(Exception value) {
         if (value instanceof java.net.SocketTimeoutException) return "连接超时，请稍后重试";
@@ -530,7 +563,7 @@ final class MingmingAppUpdater {
     void destroy() {
         if (destroyed) return;
         destroyed = true; safe = false; generation.incrementAndGet();
-        HttpURLConnection active = connection; if (active != null) active.disconnect();
+        transport.shutdown();
         dismissDialog(); worker.shutdownNow();
     }
 }
