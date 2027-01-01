@@ -173,7 +173,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, method string, 
 			req.Header.Set(key, v)
 		}
 	}
-	req.Header.Set("User-Agent", "MingmingMusicTV/"+s.cfg.VersionName)
+	s.applyUpstreamHeaders(req)
 	if auth := s.authHeader(); auth != "" && r.URL.Path == "/api/comment" {
 		req.Header.Set("Authorization", auth)
 	}
@@ -268,7 +268,7 @@ func (s *Server) accountRequestOnce(ctx context.Context, method, query string, b
 		return nil, 502, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "MingmingMusicTV/"+s.cfg.VersionName)
+	s.applyUpstreamHeaders(req)
 	var input map[string]any
 	_ = json.Unmarshal(body, &input)
 	action, _ := input["action"].(string)
@@ -514,7 +514,7 @@ func (s *Server) downloadLibrary(ctx context.Context) (cloudLibrary, bool) {
 		return cloudLibrary{}, false
 	}
 	req.Header.Set("Authorization", s.authHeader())
-	req.Header.Set("User-Agent", "MingmingMusicTV/"+s.cfg.VersionName)
+	s.applyUpstreamHeaders(req)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return cloudLibrary{}, false
@@ -578,7 +578,7 @@ func (s *Server) uploadLibrary(ctx context.Context, local map[string]any, merge 
 	}
 	req.Header.Set("Authorization", s.authHeader())
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "MingmingMusicTV/"+s.cfg.VersionName)
+	s.applyUpstreamHeaders(req)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return cloudLibrary{}, false

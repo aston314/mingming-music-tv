@@ -112,7 +112,7 @@
     function finish(err, data) { if (settled) return; settled = true; done(err, data); }
     xhr.open(method || "GET", path, true); xhr.timeout = 30000;
     if (body) xhr.setRequestHeader("Content-Type", body.charAt(0) === "{" ? "application/json; charset=UTF-8" : "application/x-www-form-urlencoded; charset=UTF-8");
-    xhr.onreadystatechange = function () { var data; if (xhr.readyState !== 4) return; data = null; try { data = JSON.parse(xhr.responseText); } catch (ignore) {} if (xhr.status >= 200 && xhr.status < 300) finish(null, data); else finish(new Error((data && (data.message || data.msg)) || "请求失败"), data); };
+    xhr.onreadystatechange = function () { var data; if (xhr.readyState !== 4) return; data = null; try { data = JSON.parse(xhr.responseText); } catch (ignore) {} if (xhr.status >= 200 && xhr.status < 300) finish(null, data); else finish(new Error((data && data.error === "FORBIDDEN_ORIGIN") ? "源站暂不允许访问，请稍后重试" : ((data && (data.message || data.msg)) || "请求失败")), data); };
     xhr.ontimeout = function () { finish(new Error("请求超时")); }; xhr.onerror = function () { finish(new Error("网络不可用")); }; xhr.send(body || null);
   }
   function isUrl(value) { return typeof value === "string" && /^(https?:\/\/|\/)/.test(value); }

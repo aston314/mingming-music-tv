@@ -354,7 +354,7 @@ func (s *Server) phoneCaptcha(w http.ResponseWriter, r *http.Request, v *scanSes
 			return
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "MingmingMusicTV/"+s.cfg.VersionName)
+		s.applyUpstreamHeaders(req)
 		var resp *http.Response
 		resp, err = s.client.Do(req)
 		if err == nil {

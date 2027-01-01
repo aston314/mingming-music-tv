@@ -147,7 +147,7 @@ func (s *Server) acquireMusicPass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "MingmingMusicTV/"+s.cfg.VersionName)
+	s.applyUpstreamHeaders(req)
 	resp, err := s.musicClient.Do(req)
 	if err != nil {
 		return err
