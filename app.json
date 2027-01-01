@@ -2,8 +2,8 @@
   "productId": "mingming-music-tv",
   "displayName": "明明音乐",
   "applicationId": "com.aston.mingmingmusic",
-  "versionName": "0.1.51",
-  "versionCode": 52,
+  "versionName": "0.1.52",
+  "versionCode": 53,
   "platform": "Android TV",
   "minSdk": 23,
   "canvas": {
